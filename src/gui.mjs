@@ -613,7 +613,7 @@ function startCampaign(input, { delay = 0 } = {}) {
       const verify = await mailer.verify();
       if (!verify.ok) {
         emit(job, { type: 'error', error: `Connection failed: ${verify.error}` });
-        emit(job, { type: 'done', summary: { sent: 0, failed: 0, skipped: 0, failures: [], stopped: true, error: verify.error } });
+        emit(job, { type: 'done', summary: { sent: 0, failed: 0, hardBounced: 0, skipped: 0, failures: [], stopped: true, error: verify.error } });
         return;
       }
       emit(job, {
@@ -647,7 +647,7 @@ function startCampaign(input, { delay = 0 } = {}) {
       });
     } catch (err) {
       emit(job, { type: 'error', error: err.message });
-      emit(job, { type: 'done', summary: { sent: 0, failed: 0, skipped: 0, failures: [], stopped: true, error: err.message } });
+      emit(job, { type: 'done', summary: { sent: 0, failed: 0, hardBounced: 0, skipped: 0, failures: [], stopped: true, error: err.message } });
     } finally {
       mailer.close();
     }
@@ -1290,6 +1290,7 @@ async function route(req, res) {
         { key: 'email', label: 'email' },
         { key: 'name', label: 'name' },
         { key: 'company', label: 'company' },
+        { key: 'bounce', label: 'bounce' },
         { key: 'error', label: 'error' },
         { key: 'at', label: 'failed_at' },
       ]);

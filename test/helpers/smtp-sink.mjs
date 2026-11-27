@@ -2,7 +2,7 @@
 // without touching a network mailbox.
 import net from 'node:net';
 
-export function startSmtpSink() {
+export function startSmtpSink({ advertiseAuth = false, onAuth, onMail, onRcpt, onData } = {}) {
   const messages = [];
   const connections = new Set();
 
@@ -27,6 +27,13 @@ export function startSmtpSink() {
           data += buffer.slice(0, end);
           buffer = buffer.slice(end + 5);
           inData = false;
+          const customData = onData ? onData({ ...envelope, data }) : null;
+          if (customData) {
+            envelope = { from: null, to: [] };
+            data = '';
+            sock.write(`${customData}\r\n`);
+            continue;
+          }
           messages.push({ ...envelope, data });
           envelope = { from: null, to: [] };
           data = '';
@@ -40,14 +47,30 @@ export function startSmtpSink() {
         buffer = buffer.slice(idx + 2);
         const verb = line.slice(0, 4).toUpperCase();
 
-        if (verb === 'EHLO') sock.write('250-sink\r\n250-8BITMIME\r\n250 OK\r\n');
-        else if (verb === 'HELO') sock.write('250 sink\r\n');
-        else if (verb === 'MAIL') {
-          envelope.from = line.replace(/^MAIL FROM:\s*/i, '').trim();
-          sock.write('250 2.1.0 OK\r\n');
+        if (verb === 'EHLO') {
+          const authLine = advertiseAuth ? '250-AUTH PLAIN LOGIN\r\n' : '';
+          sock.write(`250-sink\r\n${authLine}250-8BITMIME\r\n250 OK\r\n`);
+        } else if (verb === 'HELO') {
+          sock.write('250 sink\r\n');
+        } else if (verb === 'MAIL') {
+          const from = line.replace(/^MAIL FROM:\s*/i, '').trim();
+          const customMail = onMail ? onMail(from, envelope) : null;
+          if (customMail) {
+            sock.write(`${customMail}\r\n`);
+          } else {
+            envelope.from = from;
+            sock.write('250 2.1.0 OK\r\n');
+          }
         } else if (verb === 'RCPT') {
-          envelope.to.push(line.replace(/^RCPT TO:\s*/i, '').trim());
-          sock.write('250 2.1.5 OK\r\n');
+          const rawTo = line.replace(/^RCPT TO:\s*/i, '').trim();
+          const addr = rawTo.replace(/^<|>$/g, '').trim();
+          const customRcpt = onRcpt ? onRcpt(addr, envelope) : null;
+          if (customRcpt) {
+            sock.write(`${customRcpt}\r\n`);
+          } else {
+            envelope.to.push(rawTo);
+            sock.write('250 2.1.5 OK\r\n');
+          }
         } else if (verb === 'DATA') {
           sock.write('354 go ahead\r\n');
           inData = true;
@@ -56,7 +79,9 @@ export function startSmtpSink() {
           sock.end();
           return;
         } else if (verb === 'AUTH') {
-          sock.write('503 auth not offered\r\n');
+          const customAuth = onAuth ? onAuth(line) : null;
+          if (customAuth) sock.write(`${customAuth}\r\n`);
+          else sock.write(advertiseAuth ? '235 2.7.0 Authentication successful\r\n' : '503 auth not offered\r\n');
         } else {
           sock.write('250 2.0.0 OK\r\n');
         }

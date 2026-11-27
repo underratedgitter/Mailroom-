@@ -123,6 +123,7 @@ export function createScheduler({
       result = {
         sent: summary?.sent || 0,
         failed: summary?.failed || 0,
+        ...(summary?.hardBounced ? { hardBounced: summary.hardBounced } : {}),
         skipped: summary?.skipped || 0,
       };
       if (summary?.stopped) {

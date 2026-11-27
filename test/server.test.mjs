@@ -749,3 +749,82 @@ test('server blocks SMTP/config CRLF injection, malformed Host 500s, and dotfile
   });
   assert.equal(badPortRes.status, 400);
 });
+
+test('server auto-suppresses 550 hard bounces, retries 451 soft errors, tracks bounce counts, and does not suppress 535 auth failures', async (t) => {
+  const rcptCounts = new Map();
+  let mode = 'normal';
+  const sink = await startSmtpSink({
+    onRcpt: (addr) => {
+      const key = addr.toLowerCase();
+      const attempt = (rcptCounts.get(key) || 0) + 1;
+      rcptCounts.set(key, attempt);
+      if (mode === 'auth-fail') return '535 5.7.8 Authentication credentials invalid';
+      if (key === 'director@example.com') return '550 5.1.1 User unknown';
+      if (key === 'one@example.com' && attempt === 1) return '451 4.3.2 Please try again later';
+      return null;
+    },
+  });
+  const server = await startServer();
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x', from: 'Desk <desk@local.test>',
+  });
+
+  const started = await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Bounce test {{name}}', campaign: 'bounce-e2e', delay: 0, confirm: true,
+  });
+  assert.equal(started.status, 202);
+
+  // Wait for job completion via SSE stream
+  const eventsRes = await fetch(`${base}/api/jobs/${started.data.jobId}/events`);
+  const streamText = await eventsRes.text();
+  assert.match(streamText, /"type":"done"/);
+  assert.match(streamText, /"bounce":"hard"/);
+
+  // 550 hard bounce was NOT retried (1 RCPT attempt); 451 soft failure was retried and delivered; 3 total messages sent
+  assert.equal(rcptCounts.get('director@example.com'), 1);
+  assert.equal(rcptCounts.get('one@example.com'), 2);
+  assert.equal(sink.messages.length, 3);
+
+  // Suppressions list shows hard-bounce reason and note; removing still works
+  const supRes = await get(base, '/api/suppressions');
+  assert.equal(supRes.status, 200);
+  assert.equal(supRes.data.entries.length, 1);
+  assert.equal(supRes.data.entries[0].email, 'director@example.com');
+  assert.equal(supRes.data.entries[0].reason, 'hard-bounce');
+  assert.match(supRes.data.entries[0].note, /550/);
+
+  // Campaign reports include hard-bounce count
+  const reports = await get(base, '/api/campaigns');
+  assert.equal(reports.status, 200);
+  const rep = reports.data.campaigns.find((c) => c.id === 'bounce-e2e');
+  assert.equal(rep.sent, 3);
+  assert.equal(rep.failed, 1);
+  assert.equal(rep.bounced, 1);
+
+  // Rerun skips already-sent and auto-suppressed addresses (0 to send, 1 suppressed)
+  const preview = await post(base, '/api/preview', {
+    csv: CSV, html: TEMPLATE, subject: 'Bounce test {{name}}', campaign: 'bounce-e2e',
+  });
+  assert.equal(preview.data.willSend, 0);
+  assert.equal(preview.data.suppressedCount, 1);
+
+  // Removing a hard-bounce suppression restores eligibility
+  const removed = await post(base, '/api/suppressions/remove', { email: 'director@example.com' });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.removed, true);
+
+  // 535 auth failure must stop fatally and suppress NOTHING
+  mode = 'auth-fail';
+  const authRun = await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Auth fail', campaign: 'auth-fail-run', delay: 0, confirm: true,
+  });
+  assert.equal(authRun.status, 202);
+  const authEvents = await (await fetch(`${base}/api/jobs/${authRun.data.jobId}/events`)).text();
+  assert.match(authEvents, /"type":"fatal"/);
+
+  const supAfterAuth = await get(base, '/api/suppressions');
+  assert.equal(supAfterAuth.data.entries.length, 0);
+});

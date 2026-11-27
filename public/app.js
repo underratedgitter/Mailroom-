@@ -962,11 +962,12 @@ function addSummary(text) {
   el.ledger.scrollTop = el.ledger.scrollHeight;
 }
 
-function setCounts({ sent = 0, failed = 0, skipped = 0 }) {
+function setCounts({ sent = 0, failed = 0, bounced = 0, skipped = 0 }) {
   el.runCounts.innerHTML = '';
   const groups = [
     ['sent', sent, false],
     ['failed', failed, failed > 0],
+    ['bounced', bounced, bounced > 0],
     ['skipped', skipped, false],
   ];
   for (const [name, value, bad] of groups) {
@@ -1067,7 +1068,7 @@ async function resumeActiveJob({ quiet = false } = {}) {
   } catch { /* nothing running, or server restarting */ }
 }
 
-function listen(jobId, attempt = 0, lastSeq = 0, counts = { sent: 0, failed: 0, skipped: 0 }) {
+function listen(jobId, attempt = 0, lastSeq = 0, counts = { sent: 0, failed: 0, bounced: 0, skipped: 0 }) {
   if (state.stream) state.stream.close();
   const stream = new EventSource(`/api/jobs/${jobId}/events`);
   state.stream = stream;
@@ -1092,7 +1093,10 @@ function listen(jobId, attempt = 0, lastSeq = 0, counts = { sent: 0, failed: 0, 
       addLine({ n: '—', tag: 'run', tagLabel: 'start', addr: plural(data.total, 'recipient'), note: data.campaign || 'untagged' });
     } else if (data.type === 'progress') {
       if (data.status === 'sent') counts.sent++;
-      if (data.status === 'failed') counts.failed++;
+      if (data.status === 'failed') {
+        counts.failed++;
+        if (data.bounce === 'hard') counts.bounced++;
+      }
       if (data.status === 'skip') counts.skipped++;
       setCounts(counts);
       const total = data.total || state.runTotal || 1;
@@ -1103,7 +1107,7 @@ function listen(jobId, attempt = 0, lastSeq = 0, counts = { sent: 0, failed: 0, 
       addLine({
         n: String(data.index).padStart(2, '0'),
         tag: data.status,
-        tagLabel: data.status === 'skip' ? 'skip' : data.status,
+        tagLabel: data.status === 'skip' ? 'skip' : (data.bounce === 'hard' ? 'bounce' : data.status),
         addr: data.email,
         note: data.error || data.reason || '',
       });
@@ -1119,7 +1123,7 @@ function listen(jobId, attempt = 0, lastSeq = 0, counts = { sent: 0, failed: 0, 
       const s = data.summary || {};
       addSummary(s.error
         ? `Stopped — ${s.error}`
-        : `${s.stopped ? 'Stopped' : 'Done'} — sent ${s.sent || 0}, failed ${s.failed || 0}, skipped ${s.skipped || 0}.${s.failed ? ' Failures are in the log.' : ''}`);
+        : `${s.stopped ? 'Stopped' : 'Done'} — sent ${s.sent || 0}, failed ${s.failed || 0}, hard-bounced ${s.hardBounced || 0}, skipped ${s.skipped || 0}.${s.failed ? ' Failures are in the log.' : ''}`);
       finishSend(s);
       stream.close();
     }
@@ -1161,12 +1165,15 @@ function unlockControls() {
 async function finishSend(summary) {
   unlockControls();
   if (summary.error) toast(summary.error, 'bad');
-  else if (summary.failed) toast(`${summary.failed} message${summary.failed === 1 ? '' : 's'} failed — see the ledger and log.`, 'bad');
-  else if (summary.stopped) toast(`Stopped after ${plural(summary.sent || 0, 'message')} sent.`, 'ok');
+  else if (summary.failed) {
+    const bounceNote = summary.hardBounced ? ` (${summary.hardBounced} hard-bounced)` : '';
+    toast(`${summary.failed} message${summary.failed === 1 ? '' : 's'} failed${bounceNote} — see the ledger and log.`, 'bad');
+  } else if (summary.stopped) toast(`Stopped after ${plural(summary.sent || 0, 'message')} sent.`, 'ok');
   else toast(`Campaign finished: ${plural(summary.sent || 0, 'message')} sent.`, 'ok');
 
   try {
     await loadState();
+    if (!el.suppressionsModal.hidden) await loadSuppressions();
     await refreshPreview({ resetIndex: true });
     await loadRoster();
   } catch { /* the summary above is enough */ }
@@ -1264,7 +1271,9 @@ function renderQueue() {
     content.append(line, meta);
 
     const note = entry.error
-      || (entry.result ? `sent ${entry.result.sent}, failed ${entry.result.failed}, skipped ${entry.result.skipped}` : '');
+      || (entry.result
+        ? `sent ${entry.result.sent}, failed ${entry.result.failed}${entry.result.hardBounced ? `, hard-bounced ${entry.result.hardBounced}` : ''}, skipped ${entry.result.skipped}`
+        : '');
     if (note) {
       const noteEl = document.createElement('div');
       noteEl.className = entry.error ? 'queue__error' : 'queue__meta';
@@ -1456,7 +1465,7 @@ async function openReports() {
 
       const meta = document.createElement('div');
       meta.className = 'queue__meta';
-      meta.textContent = `${c.sent} sent · ${c.failed} failed${c.skipped ? ` · ${c.skipped} skipped` : ''}`;
+      meta.textContent = `${c.sent} sent · ${c.failed} failed · ${c.bounced || 0} hard-bounced${c.skipped ? ` · ${c.skipped} skipped` : ''}`;
       content.append(line, meta);
 
       if (c.lastError) {
@@ -1546,7 +1555,8 @@ function renderSuppressions(entries) {
 
     const meta = document.createElement('div');
     meta.className = 'queue__meta';
-    meta.textContent = item.at ? formatWhen(item.at) : '';
+    meta.textContent = [item.at ? formatWhen(item.at) : '', item.note || ''].filter(Boolean).join(' · ');
+    if (item.note) meta.title = item.note;
     content.append(line, meta);
 
     const actions = document.createElement('div');

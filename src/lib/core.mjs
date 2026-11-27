@@ -470,12 +470,13 @@ export function campaignSummaries(entries) {
   const byId = new Map();
   for (const entry of entries) {
     const id = entry.campaign || '(untagged)';
-    if (!byId.has(id)) byId.set(id, { id, sent: 0, skipped: 0, failed: 0, last: null, lastError: null });
+    if (!byId.has(id)) byId.set(id, { id, sent: 0, skipped: 0, failed: 0, bounced: 0, last: null, lastError: null });
     const c = byId.get(id);
     if (entry.status === 'sent') c.sent++;
     else if (entry.status === 'skipped') c.skipped++;
     else if (entry.status === 'failed') {
       c.failed++;
+      if (entry.bounce === 'hard') c.bounced++;
       if (entry.error) c.lastError = entry.error;
     }
     if (!c.last || String(entry.at) > String(c.last)) c.last = entry.at;
@@ -526,6 +527,7 @@ export function campaignDeliveryLists(entries, allRecipients = [], campaignId = 
       name: meta?._name || '',
       company: meta?._company || '',
       error: entry.error || '',
+      bounce: entry.bounce || '',
       at: entry.at || '',
     };
     if (entry.status === 'sent') {
@@ -724,19 +726,87 @@ export function createMailer(cfg = resolveSmtpConfig()) {
     } catch (err) {
       // Fresh socket on the next attempt — pooled connections can go stale.
       close();
-      return { success: false, error: err.message };
+      return {
+        success: false,
+        error: err.message,
+        code: err.code || '',
+        command: err.command || '',
+        responseCode: Number.isInteger(err.responseCode)
+          ? err.responseCode
+          : (Number.isInteger(err.rejectedErrors?.[0]?.responseCode) ? err.rejectedErrors[0].responseCode : null),
+        response: err.response || err.rejectedErrors?.[0]?.response || '',
+      };
     }
   }
 
   return { cfg, getTransport, verify, send, close };
 }
 
+function errorText(err) {
+  if (!err) return '';
+  if (typeof err === 'string') return err;
+  return [err.response, err.message, err.error].filter(Boolean).join(' ');
+}
+
 // ── Error classification ─────────────────────────────────────────────
 export const isTransient = (err) =>
-  /timeout|timed out|ECONN|ETIMEDOUT|EAI_AGAIN|ESOCKET|EPIPE|socket hang up|connection closed|connection lost|421|450|451|452|try again|rate/i.test(err || '');
+  /timeout|timed out|ECONN|ETIMEDOUT|EAI_AGAIN|ESOCKET|EPIPE|socket hang up|connection closed|connection lost|421|450|451|452|try again|rate/i.test(errorText(err));
 
-export const isFatal = (err) =>
-  /daily user sending limit|5\.4\.5|quota|account.*disabled|authentication/i.test(err || '');
+export const isFatal = (err) => {
+  if (typeof err === 'object' && err) {
+    if (String(err.code || '').toUpperCase() === 'EAUTH') return true;
+    if (Number(err.responseCode) === 535) return true;
+  }
+  return /\b535\b|5\.7\.8|relay(?:ing)?\s*(?:access\s*)?(?:denied|not permitted|disallowed|rejected)|daily user sending limit|5\.4\.5|quota|account.*disabled|authentication/i.test(errorText(err));
+};
+
+const CONNECTION_OR_AUTH_RE = /authentication|not authenticated|bad credentials|invalid credentials|EAUTH|5\.7\.8|relay(?:ing)?\s*(?:access\s*)?(?:denied|not permitted|disallowed|rejected)|sender.*(?:rejected|blocked|denied)|from address|daily user sending limit|quota exceeded|rate limit|too many|5\.4\.5|5\.7\./i;
+const RECIPIENT_HARD_CODE_RE = /\b5\.(?:1\.\d+|2\.[12])\b/;
+const HARD_RECIPIENT_TEXT_RE = /user unknown|no such user|unknown user|mailbox unavailable|mailbox not found|mailbox disabled|invalid recipient|recipient.*(?:rejected|unknown|not found|does not exist)|address rejected|account.*(?:does not exist|unavailable|disabled|inactive)/i;
+
+/**
+ * Classifies a send failure as `'hard'` (permanent recipient 5xx bounce) or
+ * `'soft'` (4xx, network/timeout, auth, sender, or connection-wide rejection).
+ */
+export function classifyFailure(err) {
+  if (!err) return 'soft';
+  const text = errorText(err);
+  const codeProp = typeof err === 'object' ? Number(err.responseCode) : NaN;
+  const parsedCode = Number.isInteger(codeProp) && codeProp >= 100
+    ? codeProp
+    : (() => {
+        const m = text.match(/(?:^|\s)([245]\d{2})(?:[\s-]|$)/);
+        return m ? Number(m[1]) : null;
+      })();
+  const command = typeof err === 'object' ? String(err.command || '').toUpperCase() : '';
+  const errCode = typeof err === 'object' ? String(err.code || '').toUpperCase() : '';
+
+  if (errCode === 'EAUTH' || command.startsWith('AUTH') || command.startsWith('MAIL') || command === 'EHLO' || command === 'HELO' || command === 'STARTTLS') {
+    return 'soft';
+  }
+  if (!parsedCode || parsedCode < 500 || parsedCode >= 600) {
+    return 'soft';
+  }
+  if ((parsedCode >= 500 && parsedCode <= 505) || (parsedCode >= 530 && parsedCode <= 539) || parsedCode === 555) {
+    return 'soft';
+  }
+  if (CONNECTION_OR_AUTH_RE.test(text)) {
+    return 'soft';
+  }
+  if (parsedCode === 550 || parsedCode === 551 || parsedCode === 553) {
+    return 'hard';
+  }
+  if (RECIPIENT_HARD_CODE_RE.test(text) || HARD_RECIPIENT_TEXT_RE.test(text)) {
+    return 'hard';
+  }
+  return 'soft';
+}
+
+export function autoSuppressBouncesEnabled(env = process.env) {
+  const raw = String(env.MAILROOM_AUTO_SUPPRESS_BOUNCES ?? '').trim();
+  if (!raw) return true;
+  return !/^(0|false|no|off)$/i.test(raw);
+}
 
 // ── Send loop ────────────────────────────────────────────────────────
 /**
@@ -826,6 +896,7 @@ export async function runCampaign({
   alreadySent = new Set(),
   suppressed = new Set(),
   suppressionsPath = '',
+  autoSuppressBounces = autoSuppressBouncesEnabled(),
   logSkips = true,
   delayMs = 4000,
   jitterRatio = 0,
@@ -869,7 +940,7 @@ export async function runCampaign({
 
   const total = recipients.length;
 
-  let sent = 0, failed = 0, skipped = 0, stopped = false;
+  let sent = 0, failed = 0, hardBounced = 0, skipped = 0, stopped = false;
   // A broken link (network down, provider blocking the IP) fails every
   // recipient. Retrying each of them three times over a long list hammers the
   // server and delays the real fix, so stop the run after a run of these.
@@ -910,6 +981,7 @@ export async function runCampaign({
     const html = render(templateHtml, renderRec);
 
     let result;
+    let failureKind = 'soft';
     for (let attempt = 1; attempt <= 3; attempt++) {
       result = await mailer.send({
         to: addr,
@@ -921,14 +993,16 @@ export async function runCampaign({
         unsubscribeUrl: recipientPublicUnsubUrl,
       });
       if (result.success) break;
-      if (isFatal(result.error)) {
+      if (isFatal(result)) {
         if (logPath) appendLog(logPath, { email: addr, status: 'failed', error: result.error, at: new Date().toISOString(), campaign: campaignId || null });
         failed++;
         stopped = true;
         onEvent({ type: 'fatal', email: addr, error: result.error });
         break;
       }
-      if (!isTransient(result.error) || attempt === 3) break;
+      failureKind = classifyFailure(result);
+      if (failureKind === 'hard') break;
+      if (!isTransient(result) || attempt === 3) break;
       await pause(attempt * retryDelay);
       if (shouldStop()) break;
     }
@@ -940,13 +1014,45 @@ export async function runCampaign({
       sent++;
       if (logPath) appendLog(logPath, { email: addr, status: 'sent', at: new Date().toISOString(), campaign: campaignId || null });
       onEvent({ type: 'progress', index: i + 1, total, status: 'sent', email: addr });
+    } else if (failureKind === 'hard') {
+      transportFailures = 0;
+      failed++;
+      hardBounced++;
+      failures.push({ email: addr, error: result.error, bounce: 'hard' });
+      const suppressedNow = Boolean(suppressionsPath && autoSuppressBounces);
+      if (suppressedNow) {
+        addSuppressions(suppressionsPath, [addr], {
+          reason: 'hard-bounce',
+          note: String(result.response || result.error || '').trim(),
+        });
+      }
+      if (logPath) {
+        appendLog(logPath, {
+          email: addr,
+          status: 'failed',
+          bounce: 'hard',
+          error: result.error,
+          at: new Date().toISOString(),
+          campaign: campaignId || null,
+        });
+      }
+      onEvent({
+        type: 'progress',
+        index: i + 1,
+        total,
+        status: 'failed',
+        bounce: 'hard',
+        suppressed: suppressedNow,
+        email: addr,
+        error: result.error,
+      });
     } else {
       failed++;
       failures.push({ email: addr, error: result.error });
       if (logPath) appendLog(logPath, { email: addr, status: 'failed', error: result.error, at: new Date().toISOString(), campaign: campaignId || null });
       onEvent({ type: 'progress', index: i + 1, total, status: 'failed', email: addr, error: result.error });
 
-      if (isTransient(result.error)) {
+      if (isTransient(result)) {
         transportFailures++;
         if (transportFailures >= MAX_TRANSPORT_FAILURES) {
           stopped = true;
@@ -965,7 +1071,7 @@ export async function runCampaign({
     if (i < total - 1 && delayMs) await pause(nextGap());
   }
 
-  const summary = { sent, failed, skipped, failures, stopped, total, logPath: logPath || null };
+  const summary = { sent, failed, hardBounced, skipped, failures, stopped, total, logPath: logPath || null };
   onEvent({ type: 'done', summary });
   return summary;
 }

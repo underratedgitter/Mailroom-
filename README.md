@@ -93,6 +93,7 @@ npm start
 | `GUI_ALLOWED_HOSTS` | unset | Comma-separated extra hostnames (`host:port`) allowed for CORS/Host checks |
 | `MAILROOM_PUBLIC_URL` | unset | Public origin (e.g. `https://mail.example.com`) for signed one-click `{{unsubscribe_url}}` links |
 | `MAILROOM_UNSUBSCRIBE_MAILTO` | unset | Optional address for RFC `List-Unsubscribe` `mailto:` header |
+| `MAILROOM_AUTO_SUPPRESS_BOUNCES` | `1` (on) | Automatically suppress recipients on permanent SMTP hard bounces (`550`/`551`/`553`). Set to `0` or `false` to disable |
 
 Set both TLS variables together; Mailroom refuses to start if only one is
 present or if either file cannot be read. When TLS is active the session cookie
@@ -269,7 +270,9 @@ leaves the machine.
 
 - Delivery is via SMTP submission: your provider's daily caps and reputation
   apply, and "sent" means the server accepted it, not that it reached an inbox.
-- Bounces arrive at the From mailbox; Mailroom does not process them.
+- Synchronous SMTP hard bounces (`550`/`551`/`553`) are suppressed automatically
+  unless `MAILROOM_AUTO_SUPPRESS_BOUNCES=0` is set; asynchronous bounces that
+  arrive later in the From mailbox are not parsed.
 - Scheduled sends need the process to be alive at the due time; there is no
   external cron or queue worker. Start it under `systemd`, Docker restart
   policy, or `launchd` if the timing matters.

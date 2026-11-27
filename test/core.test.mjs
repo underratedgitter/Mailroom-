@@ -17,6 +17,9 @@ import {
   campaignDeliveryLists,
   formatReportCsv,
   addSuppressions,
+  readSuppressions,
+  classifyFailure,
+  autoSuppressBouncesEnabled,
   recordJobEvent,
   attachmentsFor,
   inlineForPreview,
@@ -516,4 +519,185 @@ test('recordJobEvent keeps seq strictly monotonic past the 20,000-event replay b
   assert.equal(job.events[0].type, 'start');
   assert.equal(done.seq, 9);
   assert.equal(job.events.at(-1).type, 'done');
+});
+
+test('classifyFailure distinguishes recipient hard bounces from transient, auth, and policy errors', () => {
+  assert.equal(classifyFailure({ responseCode: 550, response: '550 5.1.1 User unknown', command: 'RCPT TO' }), 'hard');
+  assert.equal(classifyFailure({ responseCode: 551, response: '551 User not local', command: 'RCPT TO' }), 'hard');
+  assert.equal(classifyFailure({ responseCode: 553, response: '553 5.1.3 Invalid recipient', command: 'RCPT TO' }), 'hard');
+  assert.equal(classifyFailure({ responseCode: 554, response: '554 5.1.1 Mailbox does not exist', command: 'RCPT TO' }), 'hard');
+  assert.equal(classifyFailure({ responseCode: 552, response: '552 5.2.2 Mailbox full', command: 'RCPT TO' }), 'hard');
+
+  assert.equal(classifyFailure({ responseCode: 451, response: '451 4.3.2 Try again later', command: 'RCPT TO' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 421, response: '421 Service unavailable' }), 'soft');
+  assert.equal(classifyFailure({ message: 'connect ETIMEDOUT 1.2.3.4:587' }), 'soft');
+  assert.equal(classifyFailure({ code: 'EAUTH', responseCode: 535, response: '535 5.7.8 Authentication failed', command: 'AUTH PLAIN' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 554, response: '554 5.7.1 Relay access denied', command: 'RCPT TO' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 550, response: '550 5.7.1 Relaying denied', command: 'RCPT TO' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 550, response: '550 5.4.5 Daily user sending limit exceeded' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 550, response: '550 Sender rejected', command: 'MAIL FROM' }), 'soft');
+  assert.equal(classifyFailure({ responseCode: 552, response: '552 5.3.4 Message size exceeds limit', command: 'DATA' }), 'soft');
+
+  assert.equal(autoSuppressBouncesEnabled({}), true);
+  assert.equal(autoSuppressBouncesEnabled({ MAILROOM_AUTO_SUPPRESS_BOUNCES: '0' }), false);
+  assert.equal(autoSuppressBouncesEnabled({ MAILROOM_AUTO_SUPPRESS_BOUNCES: 'false' }), false);
+  assert.equal(autoSuppressBouncesEnabled({ MAILROOM_AUTO_SUPPRESS_BOUNCES: '1' }), true);
+});
+
+test('runCampaign auto-suppresses 550 hard bounces without retrying, retries 451 soft errors, and respects MAILROOM_AUTO_SUPPRESS_BOUNCES=0', async (t) => {
+  const dir = workDir();
+  const logPath = join(dir, 'sent.jsonl');
+  const supPath = join(dir, 'suppressions.jsonl');
+  const rcptCounts = new Map();
+  const sink = await startSmtpSink({
+    onRcpt: (addr) => {
+      const key = addr.toLowerCase();
+      const attempt = (rcptCounts.get(key) || 0) + 1;
+      rcptCounts.set(key, attempt);
+      if (key === 'bounce@local.test') return '550 5.1.1 User unknown';
+      if (key === 'soft@local.test') return '451 4.3.2 Temporary error';
+      return null;
+    },
+  });
+  const mailer = createMailer({
+    host: '127.0.0.1',
+    port: sink.port,
+    secure: false,
+    requireTLS: false,
+    user: '',
+    pass: '',
+    from: 'Sender <sender@local.test>',
+    replyTo: '',
+    isLocal: true,
+    configured: true,
+  });
+  t.after(async () => {
+    mailer.close();
+    await sink.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const recipients = [recipient('bounce@local.test'), recipient('soft@local.test'), recipient('good@local.test')];
+  const run1 = await runCampaign({
+    recipients,
+    templateHtml: '<p>Hi</p>',
+    subjectTemplate: 'Hi',
+    campaignId: 'bounce-core',
+    delayMs: 0,
+    retryDelay: 1,
+    mailer,
+    logPath,
+    suppressionsPath: supPath,
+  });
+
+  assert.equal(run1.sent, 1);
+  assert.equal(run1.failed, 2);
+  assert.equal(run1.hardBounced, 1);
+  assert.equal(rcptCounts.get('bounce@local.test'), 1, 'hard bounce must not be retried');
+  assert.equal(rcptCounts.get('soft@local.test'), 3, '451 soft error must be retried 3 times');
+
+  const sups = readSuppressions(supPath);
+  assert.equal(sups.length, 1);
+  assert.equal(sups[0].email, 'bounce@local.test');
+  assert.equal(sups[0].reason, 'hard-bounce');
+  assert.match(sups[0].note, /550 5\.1\.1/);
+
+  const entries = readLog(logPath);
+  const bounceEntry = entries.find((e) => e.email === 'bounce@local.test');
+  assert.equal(bounceEntry.status, 'failed');
+  assert.equal(bounceEntry.bounce, 'hard');
+  const softEntry = entries.find((e) => e.email === 'soft@local.test');
+  assert.equal(softEntry.status, 'failed');
+  assert.equal(softEntry.bounce, undefined);
+
+  const summary = campaignSummaries(entries)[0];
+  assert.equal(summary.bounced, 1);
+
+  // Second run skips bounce@local.test because it was auto-suppressed; soft@local.test is retried again
+  const run2 = await runCampaign({
+    recipients,
+    templateHtml: '<p>Hi</p>',
+    subjectTemplate: 'Hi',
+    campaignId: 'bounce-core',
+    alreadySent: sentAddresses(entries, 'bounce-core'),
+    delayMs: 0,
+    retryDelay: 1,
+    mailer,
+    logPath,
+    suppressionsPath: supPath,
+  });
+  assert.equal(rcptCounts.get('bounce@local.test'), 1, 'suppressed address must not be mailed again');
+  assert.equal(rcptCounts.get('soft@local.test'), 6, 'non-suppressed 451 address is attempted again');
+  assert.equal(run2.skipped, 2);
+
+  // Disabled switch still classifies/logs hard bounce without retrying or suppressing
+  const supPathOff = join(dir, 'sup-off.jsonl');
+  const runOff = await runCampaign({
+    recipients: [recipient('bounce@local.test')],
+    templateHtml: '<p>Hi</p>',
+    subjectTemplate: 'Hi',
+    campaignId: 'bounce-off',
+    delayMs: 0,
+    retryDelay: 1,
+    autoSuppressBounces: false,
+    mailer,
+    logPath: join(dir, 'off.jsonl'),
+    suppressionsPath: supPathOff,
+  });
+  assert.equal(runOff.hardBounced, 1);
+  assert.equal(readSuppressions(supPathOff).length, 0);
+});
+
+test('runCampaign treats 535 auth and 554 relay denied as fatal and suppresses nothing', async (t) => {
+  const dir = workDir();
+  const supPath = join(dir, 'sup.jsonl');
+  const sink = await startSmtpSink({
+    advertiseAuth: true,
+    onAuth: () => '535 5.7.8 Incorrect credentials',
+  });
+  const authMailer = createMailer({
+    host: '127.0.0.1',
+    port: sink.port,
+    secure: false,
+    requireTLS: false,
+    user: 'desk@local.test',
+    pass: 'wrong',
+    from: 'Sender <sender@local.test>',
+    replyTo: '',
+    isLocal: true,
+    configured: true,
+  });
+  t.after(async () => {
+    authMailer.close();
+    await sink.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const authSummary = await runCampaign({
+    recipients: [recipient('a@local.test'), recipient('b@local.test')],
+    templateHtml: '<p>Hi</p>',
+    subjectTemplate: 'Hi',
+    delayMs: 0,
+    retryDelay: 1,
+    mailer: authMailer,
+    logPath: join(dir, 'auth.jsonl'),
+    suppressionsPath: supPath,
+  });
+  assert.equal(authSummary.stopped, true);
+  assert.equal(authSummary.hardBounced, 0);
+  assert.equal(readSuppressions(supPath).length, 0);
+
+  const relaySummary = await runCampaign({
+    recipients: [recipient('a@local.test'), recipient('b@local.test')],
+    templateHtml: '<p>Hi</p>',
+    subjectTemplate: 'Hi',
+    delayMs: 0,
+    retryDelay: 1,
+    mailer: { send: async () => ({ success: false, responseCode: 554, response: '554 5.7.1 Relay access denied', error: '554 5.7.1 Relay access denied' }) },
+    logPath: join(dir, 'relay.jsonl'),
+    suppressionsPath: supPath,
+  });
+  assert.equal(relaySummary.stopped, true);
+  assert.equal(relaySummary.hardBounced, 0);
+  assert.equal(readSuppressions(supPath).length, 0);
 });

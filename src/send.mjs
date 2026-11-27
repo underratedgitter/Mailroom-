@@ -309,7 +309,12 @@ const summary = await runCampaign({
       const n = `[${event.index}/${event.total}]`;
       if (event.status === 'skip') console.log(`${n} skip   ${event.email} (${event.reason || 'already sent'})`);
       else if (event.status === 'sent') console.log(`${n} sent   ${event.email}`);
-      else console.log(`${n} FAILED ${event.email} — ${event.error}`);
+      else {
+        const tag = event.bounce === 'hard'
+          ? ` (hard bounce${event.suppressed ? ', auto-suppressed' : ''})`
+          : '';
+        console.log(`${n} FAILED ${event.email}${tag} — ${event.error}`);
+      }
     } else if (event.type === 'fatal') {
       console.error(`\nFATAL: ${event.error}\nStopping so the mailbox is not locked.`);
     }
@@ -324,6 +329,7 @@ console.log('\nDone');
 console.log('────');
 console.log(`  sent    ${summary.sent}`);
 console.log(`  failed  ${summary.failed}`);
+if (summary.hardBounced) console.log(`  bounced ${summary.hardBounced}`);
 console.log(`  skipped ${selected.alreadySentCount + selected.suppressedCount + summary.skipped}`);
 console.log(`  log     ${values.log}`);
 if (summary.failures.length) {

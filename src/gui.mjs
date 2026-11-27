@@ -258,11 +258,16 @@ async function readJson(req, limit = 2 * 1024 * 1024) {
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
+  let parsed;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     throw new Error('Invalid JSON body');
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid JSON body');
+  }
+  return parsed;
 }
 
 function realRoot(path) {
@@ -285,8 +290,10 @@ function safePath(input, { roots = [DATA_DIR, TEMPLATE_DIR], ext = null } = {}) 
   if (ext && !ext.includes(extname(absolute).toLowerCase())) {
     throw new Error(`Expected ${ext.join(' / ')}: ${value}`);
   }
-  if (!existsSync(absolute) || !statSync(absolute).isFile()) {
-    throw new Error(`File not found: ${value}`);
+  if (!existsSync(absolute) || lstatSync(absolute).isSymbolicLink() || !statSync(absolute).isFile()) {
+    throw new Error(existsSync(absolute) && lstatSync(absolute).isSymbolicLink()
+      ? `Not allowed: ${value}`
+      : `File not found: ${value}`);
   }
   const real = realpathSync(absolute);
   if (!isInside(real, roots.map(realRoot))) {
@@ -358,17 +365,32 @@ function delayFrom(value, fallback = 4000) {
   return Math.max(0, Math.min(10 * 60 * 1000, Math.floor(n)));
 }
 
+function rejectControlChars(value, label) {
+  const text = String(value ?? '').trim();
+  if (/[\r\n\0]/.test(text)) {
+    throw new Error(`Invalid ${label}: newlines and null bytes are not allowed`);
+  }
+  return text;
+}
+
 function smtpConfigFrom(body) {
   const current = resolveSmtpConfig();
-  const host = String(body.host ?? current.host).trim();
-  const port = Number(body.port ?? current.port) || 465;
+  const host = rejectControlChars(body.host ?? current.host, 'SMTP host');
+  if (host && /[\s/\\]/.test(host)) {
+    throw new Error('Invalid SMTP host');
+  }
+  const rawPort = body.port ?? current.port;
+  const port = rawPort === '' || rawPort === undefined || rawPort === null ? 465 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid SMTP port');
+  }
   const secure = body.secure === undefined ? port === 465 : Boolean(body.secure);
-  const user = String(body.user ?? current.user).trim();
+  const user = rejectControlChars(body.user ?? current.user, 'SMTP user');
   const supplied = body.pass === undefined || body.pass === '' ? current.pass : String(body.pass);
   const pass = supplied.replace(/\s+/g, '');
   const isLocal = host === 'localhost' || host === '127.0.0.1';
-  const from = (body.from !== undefined ? String(body.from).trim() : current.from) || user;
-  const replyTo = body.replyTo !== undefined ? String(body.replyTo).trim() : current.replyTo;
+  const from = rejectControlChars(body.from !== undefined ? body.from : current.from, 'From address') || user;
+  const replyTo = rejectControlChars(body.replyTo !== undefined ? body.replyTo : current.replyTo, 'Reply-To address');
 
   return {
     host,
@@ -439,14 +461,18 @@ function resolveInput(body) {
 }
 
 function nextCsvPath(name) {
-  const slug = String(name || '')
+  const rawSlug = String(name || '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || `recipients-${Date.now()}`;
-  let candidate = join(DATA_DIR, `${slug.replace(/\.csv$/, '')}.csv`);
+    .replace(/^[.-]+|[.-]+$/g, '');
+  const slug = rawSlug && !rawSlug.includes('..') && /^[a-z0-9]/.test(rawSlug)
+    ? rawSlug
+    : `recipients-${Date.now()}`;
+  const stem = slug.replace(/\.csv$/, '') || `recipients-${Date.now()}`;
+  let candidate = join(DATA_DIR, `${stem}.csv`);
   let n = 2;
   while (existsSync(candidate)) {
-    candidate = join(DATA_DIR, `${slug.replace(/\.csv$/, '')}-${n}.csv`);
+    candidate = join(DATA_DIR, `${stem}-${n}.csv`);
     n++;
   }
   return candidate;
@@ -654,10 +680,9 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 function writeAtomicFile(target, content, encoding = 'utf8') {
   mkdirSync(dirname(target), { recursive: true });
-  const staging = `${target}.tmp`;
+  const staging = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    if (Buffer.isBuffer(content)) writeFileSync(staging, content);
-    else writeFileSync(staging, content, encoding);
+    writeFileSync(staging, content, Buffer.isBuffer(content) ? { flag: 'wx' } : { encoding, flag: 'wx' });
     renameSync(staging, target);
   } catch (err) {
     rmSync(staging, { force: true });
@@ -682,15 +707,15 @@ function safeTemplateWritePath({ path: rawPath, name: rawName }) {
   }
 
   const raw = String(rawName || '').trim();
-  if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..')) {
+  if (!raw || raw.startsWith('.') || raw.includes('/') || raw.includes('\\') || raw.includes('..')) {
     throw new Error('Not allowed: invalid template name');
   }
   const slug = raw
     .replace(/\.html?$/i, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  if (!slug) throw new Error('Template name is required');
+    .replace(/^[.-]+|[.-]+$/g, '');
+  if (!slug || !/^[a-z0-9]/.test(slug)) throw new Error('Not allowed: invalid template name');
   return join(TEMPLATE_DIR, `${slug}.html`);
 }
 
@@ -770,6 +795,9 @@ async function route(req, res) {
   res.setHeader('Content-Security-Policy', CSP);
 
   const host = String(req.headers.host || '').toLowerCase();
+  if (host && !/^(\[[0-9a-f:]+\]|[a-z0-9.-]+)(:\d{1,5})?$/i.test(host)) {
+    return fail(res, 400, 'Invalid Host header');
+  }
   if (LOOPBACK && PORT !== 0 && host && !ALLOWED_HOSTS.has(host)) {
     return fail(res, 403, 'Unexpected Host header');
   }
@@ -779,7 +807,16 @@ async function route(req, res) {
     return fail(res, 403, 'Cross-origin request refused');
   }
 
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const rawReqUrl = req.url || '/';
+  if (!rawReqUrl.startsWith('/') || rawReqUrl.startsWith('//')) {
+    return fail(res, 400, 'Invalid request target');
+  }
+  let url;
+  try {
+    url = new URL(rawReqUrl, 'http://localhost');
+  } catch {
+    return fail(res, 400, 'Invalid request target');
+  }
   const pathname = url.pathname;
 
   if (req.method === 'GET' && pathname === '/favicon.ico') {
@@ -850,7 +887,8 @@ async function route(req, res) {
     const ip = req.socket.remoteAddress || 'local';
     if (tooManyAttempts(ip)) return fail(res, 429, 'Too many attempts — wait a minute');
 
-    const ok = timingSafeEqual(sha256(body.password || ''), sha256(PASSWORD));
+    const candidate = typeof body.password === 'string' ? body.password : '';
+    const ok = timingSafeEqual(sha256(candidate), sha256(PASSWORD));
     noteAttempt(ip, ok);
     if (!ok) return fail(res, 401, 'Wrong password');
 
@@ -1136,8 +1174,9 @@ async function route(req, res) {
     if (!IMAGE_EXTS.has(ext)) {
       return fail(res, 400, 'Unsupported image type (use .png, .jpg, .gif, or .webp)');
     }
-    const stem = rawName.slice(0, -ext.length).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
-    if (!stem) return fail(res, 400, 'Invalid image filename');
+    if (rawName.trim().startsWith('.')) return fail(res, 400, 'Invalid image filename');
+    const stem = rawName.slice(0, -ext.length).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+    if (!stem || stem.includes('..') || !/^[a-zA-Z0-9]/.test(stem)) return fail(res, 400, 'Invalid image filename');
 
     const b64 = String(body.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
     if (!b64) return fail(res, 400, 'Missing image data');
@@ -1175,7 +1214,7 @@ async function route(req, res) {
     const assetsDir = assetsDirFor(templatePath);
     if (!assetsDir) return fail(res, 404, 'No asset folder for this template');
     const rawName = String(body.filename || '').trim();
-    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+    if (!rawName || rawName.startsWith('.') || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
       return fail(res, 400, 'Invalid filename');
     }
     const full = safePath(join(rel(assetsDir), rawName), { roots: [assetsDir] });
@@ -1583,6 +1622,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     while (runningJob() && Date.now() < deadline) {
       await new Promise((resolveDone) => setTimeout(resolveDone, 100));
     }
+    const remaining = Math.max(0, deadline - Date.now());
+    await Promise.race([
+      scheduler.drain(),
+      new Promise((resolveDone) => setTimeout(resolveDone, remaining)),
+    ]);
 
     server?.close(() => process.exit(0));
     if (!server) process.exit(0);

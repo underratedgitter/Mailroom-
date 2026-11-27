@@ -397,6 +397,23 @@
   </div>
 </div>
 
+<!-- ── Prompt / Confirm dialog ───────────────────────────────────── -->
+<div class="modal modal--top" id="dialogModal" hidden>
+  <div class="modal__card" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <h2 id="dialogTitle"></h2>
+    <p id="dialogMessage" hidden></p>
+    <div class="field" id="dialogField" hidden>
+      <label for="dialogInput" id="dialogLabel"></label>
+      <input id="dialogInput" type="text" spellcheck="false">
+    </div>
+    <p class="settings__status" id="dialogError" role="status" aria-live="polite" hidden></p>
+    <div class="modal__actions">
+      <button class="btn" id="dialogCancel" type="button">Cancel</button>
+      <button class="btn btn--primary" id="dialogConfirm" type="button">OK</button>
+    </div>
+  </div>
+</div>
+
 <div class="notice" id="notice" role="status" aria-live="polite"></div>
 
 <script src="/app.js"></script>

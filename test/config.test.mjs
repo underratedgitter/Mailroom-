@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseEnv, saveConfig, loadConfig, smtpFileValues } from '../src/lib/config.mjs';
@@ -68,6 +68,19 @@ test('saveConfig writes atomically with 0600 mode, preserves and deletes keys', 
       if (backup[k] === undefined) delete process.env[k];
       else process.env[k] = backup[k];
     }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('saveConfig rejects newlines and null bytes so values cannot inject extra keys', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-cfg-inj-'));
+  const cfgPath = join(dir, 'config.env');
+  try {
+    assert.throws(() => saveConfig({ SMTP_FROM: 'Desk <a@b.test>\nMAILROOM_PASSWORD=hacked' }, cfgPath), /newline|control|invalid/i);
+    assert.throws(() => saveConfig({ SMTP_HOST: 'localhost\r\nSMTP_PORT=25' }, cfgPath), /newline|control|invalid/i);
+    assert.throws(() => saveConfig({ SMTP_USER: 'a@b.test\0extra' }, cfgPath), /newline|control|invalid|null/i);
+    assert.equal(existsSync(cfgPath), false);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,6 +19,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body { height: 100%; }
 
@@ -746,6 +747,8 @@ select:focus-visible,
   z-index: 20;
 }
 .modal[hidden] { display: none; }
+.modal--top { z-index: 25; }
+#dialogModal .field { margin-bottom: 14px; }
 
 .modal__card {
   width: min(462px, 100%);
@@ -900,6 +903,7 @@ select:focus-visible,
   body { height: auto; }
   .waybill { flex-wrap: wrap; gap: 10px 20px; }
   .waybill__meta { order: 3; flex-basis: 100%; gap: 18px; }
+  .waybill__stamp { flex-wrap: wrap; gap: 8px 10px; }
   .desk { grid-template-columns: 1fr; padding: 14px; }
   .stage { grid-template-rows: 460px 260px; }
   .proof__subject { max-width: 42ch; }
@@ -907,6 +911,8 @@ select:focus-visible,
 
 @media (max-width: 620px) {
   .field-grid, .settings__grid--3, .settings__grid--2, .sup__bar { grid-template-columns: 1fr; }
+  .studio__toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .studio__toolbar select { grid-column: 1 / -1; }
   .waybill__meta { flex-direction: column; gap: 6px; }
   .proof__frame { padding: 8px; }
   .stage { grid-template-rows: 380px 300px; }

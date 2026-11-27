@@ -52,6 +52,9 @@ export function parseEnv(text) {
 
 function formatValue(value) {
   const text = String(value);
+  if (/[\r\n\0]/.test(text)) {
+    throw new Error('Invalid configuration value: newlines and null bytes are not allowed');
+  }
   return /[\s#'"\\]/.test(text) ? `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : text;
 }
 
@@ -78,15 +81,22 @@ export function loadConfig(path = resolveConfigPath()) {
  * An empty string removes the key.
  */
 export function saveConfig(values, path = resolveConfigPath()) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-
   const existing = existsSync(path) ? parseEnv(readFileSync(path, 'utf8')) : {};
   const merged = { ...existing };
   for (const [key, value] of Object.entries(values)) {
     if (value === undefined) continue;
-    if (value === '') delete merged[key];
-    else merged[key] = String(value);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Invalid configuration key: ${key}`);
+    }
+    const str = String(value);
+    if (/[\r\n\0]/.test(str)) {
+      throw new Error(`Invalid configuration value for ${key}: newlines and null bytes are not allowed`);
+    }
+    if (str === '') delete merged[key];
+    else merged[key] = str;
   }
+
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 
   const text = Object.entries(merged)
     .map(([key, value]) => `${key}=${formatValue(value)}\n`)

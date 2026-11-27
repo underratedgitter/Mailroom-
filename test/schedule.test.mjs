@@ -323,3 +323,53 @@ test('a cancelled scheduled job is marked failed rather than sent so remaining r
   assert.equal(stopped.status, 'failed');
   assert.match(stopped.error || '', /stopped|cancelled/i);
 });
+
+test('a scheduled job interrupted by shutdown resumes after restart even past the initial grace window', async (t) => {
+  const sink = await startSmtpSink();
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-resume-'));
+  const env = { SCHEDULER_INTERVAL_MS: '100', SCHEDULE_GRACE_MS: '600' };
+  let first = null;
+  let second = null;
+  t.after(async () => {
+    await first?.stop();
+    await second?.stop();
+    await sink.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  first = await startServer({ dir, env });
+
+  await post(first.base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const atMs = Date.now() + 1200;
+  const created = await post(first.base, '/api/schedule', scheduleBody({
+    at: new Date(atMs).toISOString(),
+    delay: 800,
+    campaign: 'sched-resume',
+  }));
+  assert.equal(created.status, 201);
+  const id = created.data.entry.id;
+
+  await waitForStatus(first.base, id, ['sending']);
+  // Wait until at least one message arrived AND now > atMs + SCHEDULE_GRACE_MS.
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && (sink.messages.length < 1 || Date.now() < atMs + 750)) {
+    await wait(50);
+  }
+  assert.ok(sink.messages.length >= 1 && sink.messages.length < 4, `expected partial send, got ${sink.messages.length}`);
+
+  await first.stop({ keepData: true });
+  first = null;
+
+  const onDisk = JSON.parse(readFileSync(join(dir, 'schedule.json'), 'utf8'));
+  const saved = onDisk.find((e) => e.id === id);
+  assert.equal(saved.status, 'pending');
+
+  second = await startServer({ dir, env });
+  const finished = await waitForStatus(second.base, id, ['sent', 'failed', 'missed']);
+  assert.equal(finished.status, 'sent', `expected resumed send, got ${finished.status}: ${finished.error}`);
+  assert.equal(sink.messages.length, 4);
+});

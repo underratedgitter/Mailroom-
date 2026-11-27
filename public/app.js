@@ -144,6 +144,16 @@ const el = {
   tplCloseBtn: $('tplCloseBtn'),
   tplSaveBtn: $('tplSaveBtn'),
 
+  dialogModal: $('dialogModal'),
+  dialogTitle: $('dialogTitle'),
+  dialogMessage: $('dialogMessage'),
+  dialogField: $('dialogField'),
+  dialogLabel: $('dialogLabel'),
+  dialogInput: $('dialogInput'),
+  dialogError: $('dialogError'),
+  dialogCancel: $('dialogCancel'),
+  dialogConfirm: $('dialogConfirm'),
+
   notice: $('notice'),
 };
 
@@ -962,7 +972,9 @@ function setCounts({ sent = 0, failed = 0, skipped = 0 }) {
   for (const [name, value, bad] of groups) {
     const span = document.createElement('span');
     if (bad) span.className = 'is-bad';
-    span.innerHTML = `${name} <b>${value}</b>`;
+    const b = document.createElement('b');
+    b.textContent = String(value);
+    span.append(document.createTextNode(`${name} `), b);
     el.runCounts.append(span);
   }
 }
@@ -1296,6 +1308,7 @@ function renderQueue() {
 async function runScheduled(id) {
   try {
     await api(`/api/schedule/${id}/run`, {});
+    el.queueModal.hidden = true;
     toast('Sending now.', 'ok');
     await loadQueue();
     await attachWhenStarted();
@@ -1613,10 +1626,80 @@ async function uploadCsvFile(file) {
   }
 }
 
+let pendingDialog = null;
+
+function closeDialog(result) {
+  if (!pendingDialog) return;
+  const finish = pendingDialog.resolve;
+  pendingDialog = null;
+  el.dialogModal.hidden = true;
+  finish(result);
+}
+
+function askDialog({
+  title,
+  message = '',
+  prompt = false,
+  label = '',
+  placeholder = '',
+  defaultValue = '',
+  confirmText = 'OK',
+  danger = false,
+}) {
+  if (pendingDialog) closeDialog(pendingDialog.prompt ? null : false);
+  return new Promise((resolveDone) => {
+    pendingDialog = { resolve: resolveDone, prompt };
+    el.dialogTitle.textContent = title;
+    el.dialogMessage.textContent = message;
+    el.dialogMessage.hidden = !message;
+    el.dialogField.hidden = !prompt;
+    el.dialogLabel.textContent = label;
+    el.dialogInput.placeholder = placeholder;
+    el.dialogInput.value = defaultValue;
+    el.dialogError.textContent = '';
+    el.dialogError.hidden = true;
+    el.dialogConfirm.textContent = confirmText;
+    el.dialogConfirm.className = danger ? 'btn btn--danger' : 'btn btn--primary';
+    el.dialogModal.hidden = false;
+    if (prompt) {
+      el.dialogInput.focus();
+      el.dialogInput.select();
+    } else {
+      el.dialogCancel.focus();
+    }
+  });
+}
+
+function submitDialog() {
+  if (!pendingDialog) return;
+  if (!pendingDialog.prompt) {
+    closeDialog(true);
+    return;
+  }
+  const value = el.dialogInput.value.trim();
+  if (!value) {
+    el.dialogError.textContent = 'Enter a name first.';
+    el.dialogError.className = 'settings__status is-bad';
+    el.dialogError.hidden = false;
+    el.dialogInput.focus();
+    return;
+  }
+  closeDialog(value);
+}
+
+const askConfirm = (opts) => askDialog({ ...opts, prompt: false });
+const askPrompt = (opts) => askDialog({ ...opts, prompt: true });
+
 async function deleteSelectedCsv() {
   const path = el.csv.value;
   if (!path) return;
-  if (!window.confirm(`Delete ${path}? This removes the CSV file from disk.`)) return;
+  const ok = await askConfirm({
+    title: 'Delete CSV list?',
+    message: `Delete ${path}? This removes the CSV file from disk.`,
+    confirmText: 'Delete list',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api('/api/csv/delete', { path });
     store.set('csv', '');
@@ -1735,10 +1818,15 @@ async function saveStudioTemplate() {
 }
 
 async function createStudioTemplate() {
-  const name = window.prompt('New template filename (e.g. newsletter-dec):');
-  if (!name || !name.trim()) return;
+  const name = await askPrompt({
+    title: 'New template',
+    label: 'Template filename',
+    placeholder: 'e.g. newsletter-dec',
+    confirmText: 'Create template',
+  });
+  if (!name) return;
   try {
-    const res = await api('/api/templates/save', { name: name.trim() });
+    const res = await api('/api/templates/save', { name });
     await loadState();
     renderTemplateOptions(res.path);
     el.template.value = res.path;
@@ -1755,10 +1843,17 @@ async function createStudioTemplate() {
 async function duplicateStudioTemplate() {
   const path = el.tplSelect.value;
   if (!path) return;
-  const name = window.prompt('Name for duplicated template:');
-  if (!name || !name.trim()) return;
+  const stem = path.split('/').pop().replace(/\.html?$/i, '');
+  const name = await askPrompt({
+    title: 'Duplicate template',
+    label: 'New template filename',
+    placeholder: 'e.g. newsletter-copy',
+    defaultValue: `${stem}-copy`,
+    confirmText: 'Duplicate',
+  });
+  if (!name) return;
   try {
-    const res = await api('/api/templates/duplicate', { path, name: name.trim() });
+    const res = await api('/api/templates/duplicate', { path, name });
     await loadState();
     renderTemplateOptions(res.path);
     el.template.value = res.path;
@@ -1775,7 +1870,13 @@ async function duplicateStudioTemplate() {
 async function deleteStudioTemplate() {
   const path = el.tplSelect.value;
   if (!path) return;
-  if (!window.confirm(`Delete ${path} and its inline images?`)) return;
+  const ok = await askConfirm({
+    title: 'Delete template?',
+    message: `Delete ${path} and its inline images?`,
+    confirmText: 'Delete template',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api('/api/templates/delete', { path });
     store.set('template', '');
@@ -1949,6 +2050,18 @@ el.modal.addEventListener('click', (event) => {
   if (event.target === el.modal) closeConfirm();
 });
 
+el.dialogCancel.addEventListener('click', () => closeDialog(pendingDialog?.prompt ? null : false));
+el.dialogConfirm.addEventListener('click', submitDialog);
+el.dialogModal.addEventListener('click', (event) => {
+  if (event.target === el.dialogModal) closeDialog(pendingDialog?.prompt ? null : false);
+});
+el.dialogInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    submitDialog();
+  }
+});
+
 el.settingsModal.addEventListener('click', (event) => {
   if (event.target === el.settingsModal) closeSettings();
 });
@@ -1963,6 +2076,10 @@ for (const input of [el.setHost, el.setPort, el.setUser, el.setPass, el.setFrom,
 }
 
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !el.dialogModal.hidden) {
+    closeDialog(pendingDialog?.prompt ? null : false);
+    return;
+  }
   if (event.key === 'Escape' && !el.modal.hidden) closeConfirm();
   if (event.key === 'Escape' && !el.settingsModal.hidden) closeSettings();
   if (event.key === 'Escape' && !el.scheduleModal.hidden) closeSchedule();
@@ -1970,7 +2087,10 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !el.reportsModal.hidden) el.reportsModal.hidden = true;
   if (event.key === 'Escape' && !el.suppressionsModal.hidden) el.suppressionsModal.hidden = true;
   if (event.key === 'Escape' && !el.templateModal.hidden) el.templateModal.hidden = true;
-  if (event.key === 'Enter' && !el.scheduleModal.hidden) submitSchedule();
+  if (event.key === 'Enter' && !el.scheduleModal.hidden && event.target === el.scheduleAt) {
+    event.preventDefault();
+    submitSchedule();
+  }
   if (event.key === 'Enter' && !el.modal.hidden && !el.modalConfirm.disabled && document.activeElement === el.modalCheck) {
     startSend();
   }

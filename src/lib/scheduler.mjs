@@ -6,7 +6,7 @@
 // from clobbering schedules created or cancelled in the meantime.
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   readLog,
@@ -78,6 +78,7 @@ export function createScheduler({
 }) {
   let timer = null;
   let ticking = false;
+  let activeFire = null;
   let writeChain = Promise.resolve();
 
   function withScheduleLock(fn) {
@@ -95,6 +96,7 @@ export function createScheduler({
     let status = 'failed';
     let error = null;
     let result = null;
+    let stoppedAt = null;
     try {
       const template = templateFor(entrySnapshot);
       const campaignId = String(entrySnapshot.campaign || '');
@@ -127,6 +129,7 @@ export function createScheduler({
         if (isShuttingDown()) {
           status = 'pending';
           error = null;
+          stoppedAt = new Date().toISOString();
         } else {
           status = 'failed';
           error = summary.error || 'Stopped before finishing — retry to send remaining recipients';
@@ -149,12 +152,14 @@ export function createScheduler({
       target.status = status;
       target.error = error;
       target.result = result;
+      if (stoppedAt) target.stoppedAt = stoppedAt;
+      else delete target.stoppedAt;
       writeSchedule(schedulePath, current);
     });
   }
 
   async function tick() {
-    if (ticking) return;
+    if (ticking || isShuttingDown()) return;
     ticking = true;
     try {
       const due = await withScheduleLock(() => {
@@ -173,14 +178,20 @@ export function createScheduler({
         }
 
         for (const entry of list) {
-          if (entry.status === 'pending' && Date.parse(entry.at) < now - graceMs) {
+          if (entry.status !== 'pending') continue;
+          const stoppedMs = entry.stoppedAt ? Date.parse(entry.stoppedAt) : NaN;
+          // Measure missed-grace from shutdown time for interrupted sends so
+          // a long campaign doesn't expire while it was actively running.
+          const deadlineBase = Number.isFinite(stoppedMs) ? stoppedMs : Date.parse(entry.at);
+          if (deadlineBase < now - graceMs) {
             entry.status = 'missed';
             entry.error = 'The server was not running at the scheduled time';
+            delete entry.stoppedAt;
             changed = true;
           }
         }
 
-        if (runningJob()) {
+        if (isShuttingDown() || runningJob()) {
           if (changed) writeSchedule(schedulePath, list);
           return null;
         }
@@ -196,11 +207,15 @@ export function createScheduler({
         }
 
         next.status = 'sending';
+        delete next.stoppedAt;
         writeSchedule(schedulePath, list);
         return structuredClone(next);
       });
 
-      if (due) await fireScheduled(due);
+      if (due) {
+        activeFire = fireScheduled(due).finally(() => { activeFire = null; });
+        await activeFire;
+      }
     } catch (err) {
       console.error('[schedule] tick failed:', err.message);
     } finally {
@@ -210,11 +225,15 @@ export function createScheduler({
 
   function recover() {
     const list = readSchedule(schedulePath);
+    const schedMtime = existsSync(schedulePath) ? statSync(schedulePath).mtimeMs : 0;
+    const logMtime = existsSync(logPath) ? statSync(logPath).mtimeMs : 0;
+    const activityIso = new Date(Math.max(schedMtime, logMtime) || Date.now()).toISOString();
     let changed = false;
     for (const entry of list) {
       if (entry.status !== 'sending') continue;
       entry.status = 'pending';
       entry.error = null;
+      entry.stoppedAt = entry.stoppedAt || activityIso;
       changed = true;
     }
     if (changed) writeSchedule(schedulePath, list);
@@ -307,6 +326,7 @@ export function createScheduler({
       entry.at = new Date().toISOString();
       entry.status = 'pending';
       entry.error = null;
+      delete entry.stoppedAt;
       writeSchedule(schedulePath, list);
       return { found: true, ok: true };
     });
@@ -325,10 +345,16 @@ export function createScheduler({
       entry.at = new Date(atMs).toISOString();
       entry.status = 'pending';
       entry.error = null;
+      delete entry.stoppedAt;
       writeSchedule(schedulePath, list);
       return { found: true, ok: true, entry: view().find((e) => e.id === entry.id) };
     });
   }
 
-  return { start, stop, tick, view, add, cancel, runNow, reschedule };
+  async function drain() {
+    if (activeFire) await activeFire;
+    await writeChain;
+  }
+
+  return { start, stop, tick, drain, view, add, cancel, runNow, reschedule };
 }

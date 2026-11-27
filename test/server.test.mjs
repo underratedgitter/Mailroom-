@@ -653,3 +653,99 @@ test('loopback server behind proxy allows MAILROOM_PUBLIC_URL host, validates Re
   assert.equal(refused.status, 400);
   assert.match(refused.data.error, /unsubscribe_url/i);
 });
+
+test('server blocks SMTP/config CRLF injection, malformed Host 500s, and dotfile/dot-segment filenames', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer();
+  const { createConnection } = await import('node:net');
+  const createdPaths = [];
+  t.after(async () => {
+    for (const p of createdPaths) rmSync(p, { recursive: true, force: true });
+    await server.stop();
+    await sink.close();
+  });
+
+  // 1. Settings must reject CR/LF/NUL characters in SMTP fields (no .env or header injection).
+  for (const field of ['from', 'host', 'user', 'replyTo']) {
+    const payload = {
+      host: '127.0.0.1',
+      port: sink.port,
+      secure: false,
+      user: 'desk@local.test',
+      pass: 'x',
+      from: 'Desk <desk@local.test>',
+      [field]: 'value@local.test\nMAILROOM_PASSWORD=pwned',
+    };
+    const res = await post(server.base, '/api/settings', payload);
+    assert.equal(res.status, 400, `expected 400 for newline in ${field}, got ${res.status}`);
+  }
+
+  // 2. Raw malformed Host header or scheme-relative target must fail cleanly with 400 (not 500 or 200).
+  const sendRaw = (rawReq) => new Promise((resolveDone, rejectDone) => {
+    const sock = createConnection(server.port, '127.0.0.1', () => sock.end(rawReq));
+    let buf = '';
+    sock.on('data', (chunk) => { buf += chunk.toString('utf8'); });
+    sock.on('end', () => resolveDone(buf));
+    sock.on('error', rejectDone);
+  });
+
+  const badHostRes = await sendRaw('GET /api/state HTTP/1.1\r\nHost: bad host:999\r\nConnection: close\r\n\r\n');
+  assert.match(badHostRes, /^HTTP\/1\.1 400 /);
+
+  const schemeRelRes = await sendRaw(`GET //evil.com/api/state HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nConnection: close\r\n\r\n`);
+  assert.match(schemeRelRes, /^HTTP\/1\.1 400 /);
+
+  // 3. Template, asset, and CSV upload endpoints must reject or neutralize dot-only/dotfile names.
+  for (const badName of ['.', '..', '.hidden']) {
+    const tplRes = await post(server.base, '/api/templates/save', {
+      name: badName,
+      html: '<p>test</p>',
+    });
+    if (tplRes.status < 300 && tplRes.data?.path) {
+      createdPaths.push(join(ROOT, tplRes.data.path));
+    }
+    assert.equal(tplRes.status, 400, `template name ${badName} should be refused`);
+  }
+
+  const validTplName = `sec-dot-${process.pid}`;
+  const savedTpl = await post(server.base, '/api/templates/save', {
+    name: validTplName,
+    html: '<p>safe</p>',
+  });
+  assert.equal(savedTpl.status, 201);
+  createdPaths.push(join(ROOT, savedTpl.data.path));
+  createdPaths.push(join(ROOT, `templates/${validTplName}-assets`));
+
+  const pngBase64 = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+  for (const badImg of ['.png', '..png', '.secret.png']) {
+    const imgRes = await post(server.base, '/api/templates/assets', {
+      template: savedTpl.data.path,
+      filename: badImg,
+      dataBase64: pngBase64,
+    });
+    assert.equal(imgRes.status, 400, `image filename ${badImg} should be refused`);
+  }
+
+  const csvRes = await post(server.base, '/api/csv/upload', {
+    name: '..',
+    content: 'email,name\nalice@example.com,Alice\n',
+  });
+  assert.equal(csvRes.status, 201);
+  createdPaths.push(join(ROOT, csvRes.data.path));
+  assert.equal(csvRes.data.name.startsWith('.'), false, `CSV name must not be a dotfile: ${csvRes.data.name}`);
+
+  // 4. Non-object JSON bodies and out-of-range SMTP ports return 400 (not 500).
+  const nullBodyRes = await fetch(`${server.base}/api/settings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'null',
+  });
+  assert.equal(nullBodyRes.status, 400);
+
+  const badPortRes = await post(server.base, '/api/settings', {
+    host: '127.0.0.1',
+    port: 70000,
+    secure: false,
+  });
+  assert.equal(badPortRes.status, 400);
+});

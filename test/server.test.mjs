@@ -259,3 +259,397 @@ test('MAILROOM_PASSWORD gates the whole app', async (t) => {
   await post(base, '/api/logout', {}, { cookie: session });
   assert.equal((await get(base, '/api/state', { cookie: session })).status, 401);
 });
+
+test('limit applies after alreadySent so daily batches resume sequentially', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer();
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x', from: 'Desk <desk@local.test>',
+  });
+
+  // Day 1: send first 2
+  const day1 = await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Batch {{name}}', campaign: 'batched', limit: 2, delay: 0, confirm: true,
+  });
+  assert.equal(day1.status, 202);
+  assert.equal(day1.data.total, 2);
+  await wait(800);
+  assert.equal(sink.messages.length, 2);
+
+  // Day 2: preview and send with limit: 2 should select the NEXT 2 unsent addresses
+  const preview2 = await post(base, '/api/preview', {
+    csv: CSV, html: TEMPLATE, subject: 'Batch {{name}}', campaign: 'batched', limit: 2,
+  });
+  assert.equal(preview2.status, 200);
+  assert.equal(preview2.data.willSend, 2);
+  assert.equal(preview2.data.skipped, 2);
+  assert.equal(preview2.data.truncated, 0);
+  assert.equal(preview2.data.to, 'two@example.com');
+
+  const day2 = await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Batch {{name}}', campaign: 'batched', limit: 2, delay: 0, confirm: true,
+  });
+  assert.equal(day2.status, 202);
+  await wait(800);
+  assert.equal(sink.messages.length, 4);
+});
+
+test('suppressions block sends and campaign export generates sent/failed/unsent CSVs', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer();
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x', from: 'Desk <desk@local.test>',
+  });
+
+  const sup = await post(base, '/api/suppressions', {
+    text: 'two@example.com', reason: 'unsubscribed',
+  });
+  assert.equal(sup.status, 200);
+  assert.equal(sup.data.added, 1);
+
+  const preview = await post(base, '/api/preview', {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'sup-test',
+  });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.willSend, 3);
+  assert.equal(preview.data.suppressedCount, 1);
+  assert.ok(Array.isArray(preview.data.variables));
+  assert.ok(preview.data.preflight);
+
+  await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'sup-test', delay: 0, confirm: true,
+  });
+  await wait(800);
+  assert.equal(sink.messages.length, 3);
+
+  const campaigns = await get(base, '/api/campaigns');
+  assert.equal(campaigns.status, 200);
+  assert.equal(campaigns.data.campaigns[0].id, 'sup-test');
+  assert.equal(campaigns.data.campaigns[0].sent, 3);
+
+  const sentCsv = await get(base, `/api/campaigns/sup-test/export?kind=sent&csv=${encodeURIComponent(CSV)}`);
+  assert.equal(sentCsv.status, 200);
+  assert.match(sentCsv.data, /director@example\.com/);
+  assert.doesNotMatch(sentCsv.data, /two@example\.com/);
+
+  const unsentCsv = await get(base, `/api/campaigns/sup-test/export?kind=unsent&csv=${encodeURIComponent(CSV)}`);
+  assert.equal(unsentCsv.status, 200);
+  assert.doesNotMatch(unsentCsv.data, /two@example\.com/);
+
+  const removed = await post(base, '/api/suppressions/remove', { email: 'two@example.com' });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.removed, true);
+
+  const afterRemove = await post(base, '/api/preview', {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'sup-test',
+  });
+  assert.equal(afterRemove.data.willSend, 1);
+  assert.equal(afterRemove.data.suppressedCount, 0);
+
+  const unsentAfterRemove = await get(base, `/api/campaigns/sup-test/export?kind=unsent&csv=${encodeURIComponent(CSV)}`);
+  assert.equal(unsentAfterRemove.status, 200);
+  assert.match(unsentAfterRemove.data, /two@example\.com/);
+});
+
+test('non-loopback server allows matching Host/Origin, survives malformed cookies, rate-limits logins, and persists local relay + secure/replyTo', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({
+    env: { GUI_HOST: '0.0.0.0', MAILROOM_ALLOW_INSECURE: '1', MAILROOM_PASSWORD: 'secret-pass' },
+  });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  // Malformed cookie must not crash with 500
+  const badCookie = await get(base, '/api/state', { cookie: 'mr_session=%E0%A4%A' });
+  assert.equal(badCookie.status, 401);
+
+  // Same-host Origin matching a LAN/domain Host header should succeed on non-loopback server
+  const lanOrigin = `http://192.168.1.50:${server.port}`;
+  const lanLogin = await new Promise((resolveDone, rejectDone) => {
+    const body = JSON.stringify({ password: 'secret-pass' });
+    const req = http.request({
+      host: '127.0.0.1',
+      port: server.port,
+      path: '/api/login',
+      method: 'POST',
+      headers: {
+        Host: `192.168.1.50:${server.port}`,
+        Origin: lanOrigin,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, (res) => {
+      res.resume();
+      resolveDone({ status: res.statusCode, cookie: res.headers['set-cookie']?.[0] || '' });
+    });
+    req.on('error', rejectDone);
+    req.write(body);
+    req.end();
+  });
+  assert.equal(lanLogin.status, 200);
+  const session = lanLogin.cookie.split(';')[0];
+
+  // Mismatched foreign Origin must still be rejected
+  const crossOrigin = await post(base, '/api/preview', { csv: CSV, html: TEMPLATE, subject: 'x' }, {
+    host: `192.168.1.50:${server.port}`,
+    origin: 'https://evil.example.com',
+    cookie: session,
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  // Local relay without credentials + replyTo + secure=false should save cleanly
+  const saved = await post(base, '/api/settings', {
+    host: '127.0.0.1',
+    port: sink.port,
+    secure: false,
+    user: '',
+    pass: '',
+    from: 'Local <local@example.test>',
+    replyTo: 'reply@example.test',
+  }, { cookie: session });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.ok, true);
+  assert.equal(saved.data.smtp.replyTo, 'reply@example.test');
+  assert.equal(saved.data.smtp.secure, false);
+
+  // Rate limit triggers 429 after 8 bad attempts
+  for (let i = 0; i < 8; i++) {
+    const r = await post(base, '/api/login', { password: 'wrong' });
+    assert.equal(r.status, 401);
+  }
+  const throttled = await post(base, '/api/login', { password: 'wrong' });
+  assert.equal(throttled.status, 429);
+});
+
+test('SSE stream emits event ids and cancel stops a running job', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer();
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x', from: 'Desk <desk@local.test>',
+  });
+
+  const started = await post(base, '/api/send', {
+    csv: CSV, html: TEMPLATE, subject: 'Hi', campaign: 'sse-cancel', delay: 5000, confirm: true,
+  });
+  assert.equal(started.status, 202);
+  const jobId = started.data.jobId;
+
+  await wait(250);
+  const cancelled = await post(base, `/api/jobs/${jobId}/cancel`, {});
+  assert.equal(cancelled.status, 200);
+
+  const eventsRes = await fetch(`${base}/api/jobs/${jobId}/events`);
+  assert.equal(eventsRes.status, 200);
+  const streamText = await eventsRes.text();
+  assert.match(streamText, /^id: \d+/m);
+  assert.match(streamText, /"type":"done"/);
+  assert.ok(sink.messages.length < 4, 'cancel should stop before sending all 4');
+});
+
+test('template studio creates, reads, uploads assets, duplicates, deletes, and guards paths', async (t) => {
+  const server = await startServer();
+  const slug = `studio-test-${process.pid}`;
+  const cloneSlug = `${slug}-copy`;
+  t.after(async () => {
+    rmSync(join(ROOT, 'templates', `${slug}.html`), { force: true });
+    rmSync(join(ROOT, 'templates', `${slug}-assets`), { recursive: true, force: true });
+    rmSync(join(ROOT, 'templates', `${cloneSlug}.html`), { force: true });
+    rmSync(join(ROOT, 'templates', `${cloneSlug}-assets`), { recursive: true, force: true });
+    await server.stop();
+  });
+  const base = server.base;
+
+  const traversal = await post(base, '/api/templates/save', { path: '../evil.html', html: '<p>bad</p>' });
+  assert.equal(traversal.status, 400);
+
+  const created = await post(base, '/api/templates/save', {
+    name: slug,
+    html: '<html><body><img src="cid:badge"><p>Hello {{name}}</p></body></html>',
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.data.path, `templates/${slug}.html`);
+
+  const pngBase64 = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+  const asset = await post(base, '/api/templates/assets', {
+    template: created.data.path,
+    filename: 'badge.png',
+    dataBase64: pngBase64,
+  });
+  assert.equal(asset.status, 201);
+  assert.equal(asset.data.cid, 'badge');
+
+  const read = await get(base, `/api/templates/read?path=${encodeURIComponent(created.data.path)}`);
+  assert.equal(read.status, 200);
+  assert.match(read.data.html, /cid:badge/);
+  assert.equal(read.data.assets.length, 1);
+
+  const cloned = await post(base, '/api/templates/duplicate', {
+    path: created.data.path,
+    name: cloneSlug,
+  });
+  assert.equal(cloned.status, 201);
+  assert.equal(cloned.data.path, `templates/${cloneSlug}.html`);
+  assert.equal(existsSync(join(ROOT, 'templates', `${cloneSlug}-assets`, 'badge.png')), true);
+
+  const delClone = await post(base, '/api/templates/delete', { path: cloned.data.path });
+  assert.equal(delClone.status, 200);
+  assert.equal(existsSync(join(ROOT, 'templates', `${cloneSlug}.html`)), false);
+});
+
+test('CSV upload and delete manage saved lists safely inside data/', async (t) => {
+  const server = await startServer();
+  const filename = `uploaded-${process.pid}.csv`;
+  t.after(async () => {
+    rmSync(join(ROOT, 'data', filename), { force: true });
+    await server.stop();
+  });
+  const base = server.base;
+
+  const uploaded = await post(base, '/api/csv/upload', {
+    name: filename,
+    content: 'Email,Name,Company\nu1@example.com,User One,Acme\nbad-email,X,Y\n',
+  });
+  assert.equal(uploaded.status, 201);
+  assert.equal(uploaded.data.recipients, 1);
+  assert.equal(uploaded.data.invalid, 1);
+
+  const badDelete = await post(base, '/api/csv/delete', { path: 'templates/bcci-connect.html' });
+  assert.equal(badDelete.status, 400);
+
+  const deleted = await post(base, '/api/csv/delete', { path: uploaded.data.path });
+  assert.equal(deleted.status, 200);
+  assert.equal(existsSync(join(ROOT, uploaded.data.path)), false);
+});
+
+test('signed public unsubscribe URL is scanner-safe on GET and suppresses recipient on POST even behind auth', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({
+    env: {
+      MAILROOM_PASSWORD: 'secret-pass',
+      MAILROOM_PUBLIC_URL: 'https://mail.example.test',
+    },
+  });
+  const tplPath = `templates/unsub-test-${process.pid}.html`;
+  writeFileSync(join(ROOT, tplPath), '<p>Hello <a href="{{unsubscribe_url}}">Unsubscribe</a></p>');
+  t.after(async () => {
+    rmSync(join(ROOT, tplPath), { force: true });
+    await server.stop();
+    await sink.close();
+  });
+  const base = server.base;
+
+  const login = await post(base, '/api/login', { password: 'secret-pass' });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x', from: 'Desk <desk@local.test>',
+  }, { cookie });
+
+  await post(base, '/api/send', {
+    csv: CSV, html: tplPath, subject: 'Unsub test', campaign: 'unsub-live', delay: 0, confirm: true,
+  }, { cookie });
+  await wait(800);
+  assert.equal(sink.messages.length, 4);
+
+  const rawMsg = sink.messages[0].data.replace(/=\r\n/g, '');
+  const match = rawMsg.match(/https:\/\/mail\.example\.test\/unsubscribe\?token=([A-Za-z0-9._~-]+)/);
+  assert.ok(match, 'expected signed unsubscribe URL in email');
+  assert.match(rawMsg, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/i);
+
+  const token = match[1];
+  // GET must NOT suppress (email scanners prefetch GET links)
+  const getRes = await get(base, `/unsubscribe?token=${encodeURIComponent(token)}`);
+  assert.equal(getRes.status, 200);
+  assert.match(getRes.data, /Confirm unsubscribe/i);
+
+  let sup = await get(base, '/api/suppressions', { cookie });
+  assert.equal(sup.data.total, 0);
+
+  // Tampered token must be refused
+  const tamperedRes = await post(base, `/unsubscribe?token=${encodeURIComponent(`${token}x`)}`, {});
+  assert.equal(tamperedRes.status, 400);
+
+  // Authentic POST executes one-click unsubscribe even without login cookie
+  const postRes = await post(base, `/unsubscribe?token=${encodeURIComponent(token)}`, {});
+  assert.equal(postRes.status, 200);
+  assert.match(postRes.data, /unsubscribed/i);
+
+  sup = await get(base, '/api/suppressions', { cookie });
+  assert.equal(sup.data.total, 1);
+  assert.equal(sup.data.entries[0].reason, 'unsubscribed');
+});
+
+test('loopback server behind proxy allows MAILROOM_PUBLIC_URL host, validates Reply-To, refuses symlink asset upload, and blocks empty unsubscribe_url send', async (t) => {
+  const sink = await startSmtpSink();
+  const outsideDir = mkdtempSync(join(tmpdir(), 'mailroom-sym-assets-'));
+  const slug = `sym-asset-${process.pid}`;
+  const tplRel = `templates/${slug}.html`;
+  const tplFull = join(ROOT, tplRel);
+  const assetsSymlink = join(ROOT, 'templates', `${slug}-assets`);
+  writeFileSync(tplFull, '<p>Hello <a href="{{unsubscribe_url}}">Unsub</a></p>');
+  symlinkSync(outsideDir, assetsSymlink);
+
+  const server = await startServer({
+    env: {
+      MAILROOM_PUBLIC_URL: 'https://mail.proxy.test',
+    },
+  });
+  t.after(async () => {
+    rmSync(assetsSymlink, { force: true });
+    rmSync(tplFull, { force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+    await server.stop();
+    await sink.close();
+  });
+
+  // 1. Proxy forwarding Host: mail.proxy.test to 127.0.0.1 must be allowed for /unsubscribe
+  const tokenRes = await new Promise((resolveDone, rejectDone) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: server.port,
+      path: '/api/health',
+      method: 'GET',
+      headers: { Host: 'mail.proxy.test' },
+    }, (res) => { res.resume(); resolveDone(res.statusCode); });
+    req.on('error', rejectDone);
+    req.end();
+  });
+  assert.equal(tokenRes, 200);
+
+  // 2. Invalid Reply-To in settings must be rejected with 400
+  const badReply = await post(server.base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, secure: false, from: 'Local <a@local.test>', replyTo: 'not-an-email',
+  });
+  assert.equal(badReply.status, 400);
+
+  // 3. Uploading an asset into a symlinked -assets directory must be refused
+  const pngBase64 = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64');
+  const symUpload = await post(server.base, '/api/templates/assets', {
+    template: tplRel,
+    filename: 'escape.png',
+    dataBase64: pngBase64,
+  });
+  assert.equal(symUpload.status, 400);
+  assert.equal(existsSync(join(outsideDir, 'escape.png')), false);
+
+  // 4. Separate server with NO MAILROOM_PUBLIC_URL and NO MAILROOM_UNSUBSCRIBE_MAILTO must refuse sending {{unsubscribe_url}}
+  const noUnsubServer = await startServer();
+  t.after(noUnsubServer.stop);
+  await post(noUnsubServer.base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, secure: false, from: 'Local <a@local.test>',
+  });
+  const refused = await post(noUnsubServer.base, '/api/send', {
+    csv: CSV, html: tplRel, subject: 'Hi', campaign: 'empty-unsub', delay: 0, confirm: true,
+  });
+  assert.equal(refused.status, 400);
+  assert.match(refused.data.error, /unsubscribe_url/i);
+});

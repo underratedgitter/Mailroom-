@@ -21,9 +21,10 @@ process.once('exit', () => rmSync(fixtureDir, { recursive: true, force: true }))
 
 // The developer's own settings must never leak into a test.
 const INHERITED_ENV = [
-  'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE',
+  'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE', 'SMTP_REPLY_TO',
   'MAILROOM_PASSWORD', 'MAILROOM_TLS_CERT', 'MAILROOM_TLS_KEY', 'MAILROOM_ALLOW_INSECURE',
   'GUI_ALLOWED_HOSTS', 'SCHEDULE_FILE', 'SCHEDULER_INTERVAL_MS', 'SCHEDULE_GRACE_MS',
+  'SEND_LOG', 'SUPPRESSIONS_FILE', 'MAILROOM_UNSUBSCRIBE_MAILTO', 'MAILROOM_PUBLIC_URL', 'MAILROOM_UNSUBSCRIBE_SECRET',
 ];
 
 function serverEnv(workDir, port, env) {
@@ -34,6 +35,7 @@ function serverEnv(workDir, port, env) {
     GUI_PORT: String(port),
     MAILROOM_CONFIG: join(workDir, 'config.env'),
     SEND_LOG: join(workDir, 'sent.jsonl'),
+    SUPPRESSIONS_FILE: join(workDir, 'suppressions.jsonl'),
     SCHEDULE_FILE: join(workDir, 'schedule.json'),
     ...env,
   });

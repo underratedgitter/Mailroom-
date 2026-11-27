@@ -90,6 +90,9 @@ npm start
 | `MAILROOM_TLS_CERT` | unset | Path to a PEM certificate (chain included if needed) |
 | `MAILROOM_TLS_KEY` | unset | Path to the matching PEM private key |
 | `MAILROOM_ALLOW_INSECURE` | unset | Set to `1` to permit a non-loopback plain-HTTP bind |
+| `GUI_ALLOWED_HOSTS` | unset | Comma-separated extra hostnames (`host:port`) allowed for CORS/Host checks |
+| `MAILROOM_PUBLIC_URL` | unset | Public origin (e.g. `https://mail.example.com`) for signed one-click `{{unsubscribe_url}}` links |
+| `MAILROOM_UNSUBSCRIBE_MAILTO` | unset | Optional address for RFC `List-Unsubscribe` `mailto:` header |
 
 Set both TLS variables together; Mailroom refuses to start if only one is
 present or if either file cannot be read. When TLS is active the session cookie
@@ -108,11 +111,13 @@ rather than silently serving credentials in the clear or an open relay.
 
 ## What it does
 
-**Compose** — every `templates/*.html` file is offered as a template. A folder
-next to it (`newsletter-assets/`) is picked up automatically and its images
-attached inline with `cid:` (Gmail blocks `data:` URIs).
+**Compose & Templates** — every `templates/*.html` file is offered as a template,
+and **Manage templates** opens the in-app template studio to create, edit,
+duplicate, or delete templates and upload `cid:` inline images (Gmail blocks
+`data:` URIs).
 
-**Recipients** — either a saved `data/*.csv`, or paste addresses straight in:
+**Recipients** — pick a saved `data/*.csv`, upload/drag-and-drop a `.csv` file,
+or paste addresses straight in:
 
 ```
 priya@example.com, Priya Shah, Sunrise Chemicals
@@ -123,19 +128,29 @@ ops@example.com	Ops Desk	Example Co
 Invalid and duplicate lines are dropped as you type, and **Save as CSV** writes
 the list into `data/` for next time.
 
-**Preview** — the actual rendered HTML for the selected recipient, images
-included, with arrows to page through the list.
+**Preview** — the actual rendered HTML for the selected recipient with **Desktop**,
+**Mobile** (375 px), and **Plain text** (`multipart/alternative`) toggles,
+images included, arrows to page through the list, payload size & Gmail 102 KB
+clip warnings, missing `cid:` image detection, placeholder link checks, and
+`{{field | fallback}}` merge defaults.
 
-**Send** — a confirmation gate, then per-recipient progress over a live stream.
-Re-running a campaign skips everyone it already mailed. Close the tab and the
-send continues; reopen it and the page re-attaches.
+**Send** — a confirmation gate with estimated duration, then per-recipient
+progress over a live stream. Re-running a campaign skips everyone it already
+mailed, and **Max / run** (`--limit`) caps *new* unsent deliveries so daily
+batches advance cleanly across runs. Close the tab and the send continues; reopen
+it and the page re-attaches without duplicating rows.
+
+**Reports & Suppressions** — **Reports** lists logged campaigns with one-click
+CSV exports for **Sent**, **Failed**, and **Unsent** addresses. **Suppressions**
+maintains a persistent opt-out/bounce list (`logs/suppressions.jsonl`) excluded
+automatically across previews, schedules, and sends.
 
 **Schedule** — **Schedule…** queues the same campaign for a later date and time
 (in your machine's time zone). The queue lives in `logs/schedule.json`, so it
 survives restarts; **Scheduled** in the header shows what is waiting, with
-*Send now* and *Cancel* on each entry. The recipient list is snapshotted at the
-moment you schedule it. Mailroom must be running when the time arrives — if it
-was down, anything more than 30 minutes late is parked as **missed** in the
+*Send now* and *Cancel* on each entry. Full recipient rows are snapshotted at
+the moment you schedule it. Mailroom must be running when the time arrives — if
+it was down, anything more than 30 minutes late is parked as **missed** in the
 queue rather than going out stale, and you decide what to do with it. If the
 process dies mid-send, that entry is put back in line on the next start. Only
 one campaign runs at a time, so a scheduled send waits for any manual run to finish.
@@ -206,13 +221,14 @@ driven from the browser, where the queue and its history can be seen.
 bin/mailroom.mjs        launcher (port, host, browser)
 src/gui.mjs             HTTP/HTTPS server + JSON/SSE API
 src/send.mjs            command-line front end
-src/lib/core.mjs        CSV, render, cid: images, SMTP, send loop
+src/lib/core.mjs        CSV, render, cid: images, SMTP, send loop, suppressions
+src/lib/scheduler.mjs   persistent campaign schedule queue
 src/lib/config.mjs      settings file (read/write, 0600)
-src/lib/mailer.mjs      SMTP rules (TLS, From, app-password cleanup)
+src/lib/mailer.mjs      SMTP rules (TLS, From, Reply-To, app-password cleanup)
 public/                 the browser UI
 templates/              HTML templates + their image folders
 data/                   recipient CSVs
-logs/                   send log
+logs/                   send log, suppressions, schedule queue
 test/                   node:test suite (npm test)
 ```
 
@@ -242,7 +258,8 @@ override the file.
 ## Tests
 
 ```bash
-npm test     # 36 tests: parsing, rendering, resume, retries, scheduling, API, auth, TLS, guards
+npm run check   # syntax check across CLI, server, libs and browser JS
+npm test        # 67 tests: parsing, rendering, batching, suppressions, unsubscribes, templates, reports, scheduling, CLI, API, auth, TLS
 ```
 
 The API tests boot the real server against an in-process SMTP sink, so no mail
@@ -256,6 +273,8 @@ leaves the machine.
 - Scheduled sends need the process to be alive at the due time; there is no
   external cron or queue worker. Start it under `systemd`, Docker restart
   policy, or `launchd` if the timing matters.
-- Plain SMTP submission gives no unsubscribe handling — use a real ESP for
-  large, regulated, or marketing lists.
-- Templates are HTML files on disk, not a visual editor.
+- One-click unsubscribe requires exposing Mailroom via `MAILROOM_PUBLIC_URL`
+  (or `MAILROOM_UNSUBSCRIBE_MAILTO` for `mailto:` fallback); for large,
+  regulated marketing lists, use a dedicated ESP.
+- Templates are edited as HTML in the Template studio (or on disk), not a
+  drag-and-drop WYSIWYG designer.

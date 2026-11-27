@@ -8,32 +8,15 @@
  *   GUI_HOST=0.0.0.0 MAILROOM_ALLOW_INSECURE=1 (plain HTTP behind a TLS proxy)
  *
  * A single process serving one page and a small JSON API, driving the same
- * engine as the CLI (src/lib/core.mjs). SMTP details live in a config file
- * (./.env or ~/.mailroom/config.env) that the setup screen can write — no
- * hand editing and no `--env-file` requirement.
- *
- * Endpoints
- *   GET  /api/state            setup status, CSV/template inventory, log summary
- *   POST /api/settings         save SMTP settings (tests first when asked)
- *   POST /api/settings/test    authenticate with unsaved settings
- *   POST /api/login|logout     password session when MAILROOM_PASSWORD is set
- *   POST /api/preview          render one recipient, with images inlined
- *   POST /api/verify           SMTP connect + auth check
- *   POST /api/test             send one real message to one address
- *   POST /api/send             start a campaign job → { jobId }
- *   GET  /api/jobs/active      the campaign still running, if any
- *   GET  /api/jobs/:id/events  server-sent event stream of progress
- *   POST /api/jobs/:id/cancel  stop after the message in flight
- *
- * File paths are restricted to data/ and templates/.
+ * engine as the CLI (src/lib/core.mjs).
  */
 
 import http from 'node:http';
 import https from 'node:https';
-import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
-import { loadConfig, saveConfig, resolveConfigPath, smtpFileValues } from './lib/config.mjs';
-import { readFileSync, writeFileSync, renameSync, rmSync, existsSync, readdirSync, statSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { createHash, randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
+import { loadConfig, saveConfig, smtpFileValues } from './lib/config.mjs';
+import { readFileSync, writeFileSync, copyFileSync, renameSync, rmSync, existsSync, readdirSync, statSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   recipientsFromFile,
@@ -42,16 +25,32 @@ import {
   recipientsToCsv,
   render,
   renderSubject,
+  htmlToText,
   inlineForPreview,
   attachmentsFor,
+  inspectTemplate,
+  templateNeedsUnsubscribeUrl,
+  selectCampaignBatch,
+  campaignDeliveryLists,
+  formatReportCsv,
   readLog,
   sentAddresses,
   campaignSummaries,
+  readSuppressions,
+  suppressedAddresses,
+  addSuppressions,
+  removeSuppression,
+  loadOrCreateUnsubSecret,
+  verifyUnsubscribeToken,
+  resolveUnsubscribeUrl,
+  recordJobEvent,
+  escapeHtml,
   createMailer,
   runCampaign,
   resolveSmtpConfig,
   emailRe,
 } from './lib/core.mjs';
+import { createScheduler } from './lib/scheduler.mjs';
 
 // Read the product config before anything looks at process.env.
 const configFile = loadConfig();
@@ -68,26 +67,19 @@ const PUBLIC_DIR = join(ROOT, 'public');
 const DATA_DIR = join(ROOT, 'data');
 const TEMPLATE_DIR = join(ROOT, 'templates');
 const LOG_PATH = resolve(process.env.SEND_LOG || join(ROOT, 'logs', 'sent.jsonl'));
+const SUPPRESSIONS_PATH = resolve(process.env.SUPPRESSIONS_FILE || join(ROOT, 'logs', 'suppressions.jsonl'));
 const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(ROOT, 'logs', 'schedule.json'));
-// A schedule that came due while the server was off is sent if it is at most
-// this late; later than that it is parked as "missed" for a human to decide.
 const GRACE_MS = Number(process.env.SCHEDULE_GRACE_MS || 30 * 60 * 1000);
 const TICK_MS = Number(process.env.SCHEDULER_INTERVAL_MS || 15000);
 
 const PORT = Number(process.env.GUI_PORT || 4173);
 const HOST = process.env.GUI_HOST || '127.0.0.1';
 
-// HTTPS is optional. Point both variables at PEM files to serve the app over
-// TLS; sessions then get the Secure cookie flag. A lone variable is a
-// misconfiguration and is refused at startup rather than silently downgraded.
 const TLS_CERT_PATH = String(process.env.MAILROOM_TLS_CERT || '').trim();
 const TLS_KEY_PATH = String(process.env.MAILROOM_TLS_KEY || '').trim();
 const TLS_ON = Boolean(TLS_CERT_PATH && TLS_KEY_PATH);
 export const tlsEnabled = TLS_ON;
 
-// Plain HTTP is safe only on loopback. A non-loopback bind sends SMTP
-// passwords and session cookies over the network, so it needs TLS or a
-// deliberate acknowledgement (a trusted proxy terminating TLS in front).
 const ALLOW_INSECURE = /^(1|true|yes)$/i.test(String(process.env.MAILROOM_ALLOW_INSECURE || '').trim());
 
 function isLoopbackHost(host) {
@@ -127,36 +119,54 @@ function assertBindingIsSafe(host) {
 }
 
 mkdirSync(dirname(LOG_PATH), { recursive: true });
+mkdirSync(dirname(SUPPRESSIONS_PATH), { recursive: true });
 mkdirSync(dirname(SCHEDULE_PATH), { recursive: true });
 
-// Loopback addresses the page is allowed to arrive through. Anything else is
-// a DNS-rebinding attempt: a public hostname pointed at 127.0.0.1 would let a
-// web page drive this server with the stored SMTP credentials.
 const LOOPBACK = isLoopbackHost(HOST);
+const PUBLIC_URL = String(process.env.MAILROOM_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const PUBLIC_HOST = (() => {
+  if (!PUBLIC_URL) return '';
+  try { return new URL(PUBLIC_URL).host.toLowerCase(); } catch { return ''; }
+})();
+const PUBLIC_ORIGIN = (() => {
+  if (!PUBLIC_URL) return '';
+  try { return new URL(PUBLIC_URL).origin.toLowerCase(); } catch { return ''; }
+})();
 const ALLOWED_HOSTS = new Set([
   `127.0.0.1:${PORT}`,
   `localhost:${PORT}`,
   `[::1]:${PORT}`,
+  ...(PUBLIC_HOST ? [PUBLIC_HOST] : []),
   ...(process.env.GUI_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
 ]);
+const ALLOWED_ORIGINS = new Set([
+  ...[...ALLOWED_HOSTS].flatMap((h) => [`http://${h}`, `https://${h}`]),
+  ...(PUBLIC_ORIGIN ? [PUBLIC_ORIGIN] : []),
+]);
 
-// A page on another site can still POST here (a form or a no-cors fetch is
-// not stopped by CORS), and the request would carry this install's SMTP
-// credentials. Browsers always attach Origin to a cross-site POST, so any
-// origin that is not one of our own names is refused. `Origin: null`
-// (sandboxed iframe, file://) is refused too — it is not in the set.
-const ALLOWED_ORIGINS = new Set([...ALLOWED_HOSTS].flatMap((h) => [`http://${h}`, `https://${h}`]));
+const UNSUB_SECRET = loadOrCreateUnsubSecret(
+  String(process.env.MAILROOM_UNSUBSCRIBE_SECRET || '').trim(),
+  join(dirname(LOG_PATH), '.unsub-secret'),
+);
+
+function isOriginAllowed(origin, hostHeader) {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  if (!LOOPBACK && hostHeader) {
+    return origin === `http://${hostHeader}` || origin === `https://${hostHeader}`;
+  }
+  return false;
+}
 
 // ── Optional password gate ───────────────────────────────────────────
-// Loopback-only installs need none. A Docker or LAN install must set
-// MAILROOM_PASSWORD or anyone on the network can send with these credentials.
 const PASSWORD = String(process.env.MAILROOM_PASSWORD || '');
 const AUTH_ON = PASSWORD.length > 0;
 const COOKIE = 'mr_session';
 const COOKIE_SECURE = TLS_ON ? '; Secure' : '';
 const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
-// Sessions live in memory only: restarting the server signs everyone out.
 const sessions = new Map();
+
+const sha256 = (value) => createHash('sha256').update(String(value)).digest();
 
 function createSession() {
   const now = Date.now();
@@ -172,7 +182,13 @@ function cookies(req) {
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
-    out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim());
+    const name = part.slice(0, eq).trim();
+    const rawVal = part.slice(eq + 1).trim();
+    try {
+      out[name] = decodeURIComponent(rawVal);
+    } catch {
+      out[name] = rawVal;
+    }
   }
   return out;
 }
@@ -195,16 +211,27 @@ function isAuthed(req) {
 
 const loginAttempts = new Map();
 
+function pruneLoginAttempts(now) {
+  if (loginAttempts.size <= 256) return;
+  for (const [key, times] of loginAttempts) {
+    const recent = times.filter((t) => now - t < 60_000);
+    if (recent.length) loginAttempts.set(key, recent);
+    else loginAttempts.delete(key);
+  }
+}
+
 function tooManyAttempts(ip) {
   const now = Date.now();
   const recent = (loginAttempts.get(ip) || []).filter((t) => now - t < 60_000);
-  loginAttempts.set(ip, recent);
+  if (recent.length) loginAttempts.set(ip, recent);
+  else loginAttempts.delete(ip);
   return recent.length >= 8;
 }
 
 function noteAttempt(ip, ok) {
   if (ok) return loginAttempts.delete(ip);
   const now = Date.now();
+  pruneLoginAttempts(now);
   const recent = (loginAttempts.get(ip) || []).filter((t) => now - t < 60_000);
   recent.push(now);
   loginAttempts.set(ip, recent);
@@ -238,7 +265,6 @@ async function readJson(req, limit = 2 * 1024 * 1024) {
   }
 }
 
-/** Real path of a root, whether or not the directory already exists. */
 function realRoot(path) {
   try {
     return realpathSync(path);
@@ -251,7 +277,6 @@ function isInside(candidate, roots) {
   return roots.some((root) => candidate === root || candidate.startsWith(root + sep));
 }
 
-/** Only files inside data/ or templates/ may be referenced by the page. */
 function safePath(input, { roots = [DATA_DIR, TEMPLATE_DIR], ext = null } = {}) {
   const value = String(input || '').trim();
   if (!value) throw new Error('Missing file path');
@@ -263,8 +288,6 @@ function safePath(input, { roots = [DATA_DIR, TEMPLATE_DIR], ext = null } = {}) 
   if (!existsSync(absolute) || !statSync(absolute).isFile()) {
     throw new Error(`File not found: ${value}`);
   }
-  // statSync and readFileSync follow symlinks, so a link placed inside data/
-  // would otherwise pass the prefix check and read any file the server can.
   const real = realpathSync(absolute);
   if (!isInside(real, roots.map(realRoot))) {
     throw new Error(`Not allowed: ${value}`);
@@ -276,14 +299,14 @@ const rel = (absolute) => (absolute.startsWith(ROOT + sep)
   ? absolute.slice(ROOT.length + 1).split(sep).join('/')
   : absolute);
 
-/** The `-assets` folder that sits beside a template, if there is one. */
 function assetsDirFor(templatePath) {
   const guess = templatePath.replace(/\.html?$/i, '') + '-assets';
   if (!existsSync(guess) || !statSync(guess).isDirectory()) return null;
-  // A symlinked assets folder must not become a window into the filesystem.
   const real = realpathSync(guess);
   return isInside(real, [realRoot(TEMPLATE_DIR)]) ? real : null;
 }
+
+const csvInventoryCache = new Map();
 
 function listCsvs() {
   if (!existsSync(DATA_DIR)) return [];
@@ -295,10 +318,14 @@ function listCsvs() {
       const path = join(DATA_DIR, name);
       const item = { path: rel(path), name, recipients: 0, invalid: 0, duplicates: 0, error: null };
       try {
+        const st = statSync(path);
+        const hit = csvInventoryCache.get(path);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.item;
         const parsed = parseRecipients(readFileSync(path, 'utf8'));
         item.recipients = parsed.recipients.length;
         item.invalid = parsed.invalid;
         item.duplicates = parsed.duplicates;
+        csvInventoryCache.set(path, { mtimeMs: st.mtimeMs, size: st.size, item });
       } catch (err) {
         item.error = err.message;
       }
@@ -324,11 +351,6 @@ function listTemplates() {
     });
 }
 
-/**
- * Gap between messages, in ms. 4 s is the CLI and UI default and keeps a
- * single mailbox inside provider rate limits; an explicit 0 is honoured but a
- * missing or nonsense value must never become an unthrottled blast.
- */
 function delayFrom(value, fallback = 4000) {
   if (value === undefined || value === null || value === '') return fallback;
   const n = Number(value);
@@ -336,7 +358,6 @@ function delayFrom(value, fallback = 4000) {
   return Math.max(0, Math.min(10 * 60 * 1000, Math.floor(n)));
 }
 
-/** SMTP settings from a settings form, falling back to what is saved. */
 function smtpConfigFrom(body) {
   const current = resolveSmtpConfig();
   const host = String(body.host ?? current.host).trim();
@@ -347,6 +368,7 @@ function smtpConfigFrom(body) {
   const pass = supplied.replace(/\s+/g, '');
   const isLocal = host === 'localhost' || host === '127.0.0.1';
   const from = (body.from !== undefined ? String(body.from).trim() : current.from) || user;
+  const replyTo = body.replyTo !== undefined ? String(body.replyTo).trim() : current.replyTo;
 
   return {
     host,
@@ -356,6 +378,7 @@ function smtpConfigFrom(body) {
     user,
     pass,
     from,
+    replyTo,
     isLocal,
     configured: Boolean((user && pass) || isLocal),
   };
@@ -369,25 +392,25 @@ function smtpState() {
     secure: cfg.secure,
     user: cfg.user,
     from: cfg.from,
+    replyTo: cfg.replyTo,
+    isLocal: cfg.isLocal,
     configured: cfg.configured,
     passwordSet: Boolean(cfg.pass),
   };
 }
 
-/** Shared input resolution for preview / test / send. */
 function resolveInput(body) {
   const templatePath = safePath(body.html, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
   const assetsDir = assetsDirFor(templatePath);
   const subject = String(body.subject ?? '').trim();
   if (!subject) throw new Error('Subject is required');
 
-  const limit = Number(body.limit);
-  const options = { limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity };
+  const rawLimit = Number(body.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : Infinity;
 
-  // Recipients come either from a saved CSV or from the paste box.
   const raw = typeof body.raw === 'string' ? body.raw.trim() : '';
   const csvPath = raw ? null : safePath(body.csv, { roots: [DATA_DIR], ext: ['.csv'] });
-  const parsed = raw ? parseRecipientsText(raw, options) : recipientsFromFile(csvPath, options);
+  const parsed = raw ? parseRecipientsText(raw) : recipientsFromFile(csvPath);
   if (!parsed.recipients.length) {
     throw new Error(raw ? 'No valid email addresses in the pasted list' : 'No valid email addresses found in this CSV');
   }
@@ -396,6 +419,8 @@ function resolveInput(body) {
   if (subject.length > 300) throw new Error('Subject is too long (300 characters max)');
   if (campaignId.length > 120) throw new Error('Campaign name is too long (120 characters max)');
   const alreadySent = sentAddresses(readLog(LOG_PATH), campaignId);
+  const suppressed = suppressedAddresses(readSuppressions(SUPPRESSIONS_PATH));
+  const selected = selectCampaignBatch(parsed.recipients, { alreadySent, suppressed, limit });
 
   return {
     csvPath,
@@ -404,13 +429,15 @@ function resolveInput(body) {
     assetsDir,
     subject,
     campaignId,
+    limit,
     parsed,
     alreadySent,
+    suppressed,
+    selected,
     templateHtml: readFileSync(templatePath, 'utf8'),
   };
 }
 
-/** data/<slug>.csv, with a numeric suffix if that name is taken. */
 function nextCsvPath(name) {
   const slug = String(name || '')
     .toLowerCase()
@@ -425,27 +452,62 @@ function nextCsvPath(name) {
   return candidate;
 }
 
-/** Rendered message for one recipient, images inlined so a browser can show it. */
-function previewFor(input, index = 0) {
-  const i = Math.max(0, Math.min(input.parsed.recipients.length - 1, Number(index) || 0));
-  const rec = input.parsed.recipients[i];
-  const raw = render(input.templateHtml, rec);
+function previewFor(input, requestedIndex) {
+  const all = input.parsed.recipients;
+  let i;
+  if (requestedIndex !== undefined && requestedIndex !== null && requestedIndex !== '') {
+    i = Math.max(0, Math.min(all.length - 1, Number(requestedIndex) || 0));
+  } else if (input.selected.batch.length) {
+    const firstEmail = input.selected.batch[0]._email.toLowerCase();
+    const found = all.findIndex((r) => r._email.toLowerCase() === firstEmail);
+    i = found >= 0 ? found : 0;
+  } else {
+    i = 0;
+  }
+
+  const rec = all[i];
+  const cfg = resolveSmtpConfig();
+  const unsubUrl = resolveUnsubscribeUrl({
+    email: rec._email,
+    campaign: input.campaignId,
+    publicUrl: PUBLIC_URL,
+    secret: UNSUB_SECRET,
+    mailto: process.env.MAILROOM_UNSUBSCRIBE_MAILTO || '',
+  });
+  const renderRec = unsubUrl ? { ...rec, _unsubscribe_url: unsubUrl } : rec;
+  const raw = render(input.templateHtml, renderRec);
+  const key = rec._email.toLowerCase();
+  const preflight = inspectTemplate({
+    templateHtml: input.templateHtml,
+    subjectTemplate: input.subject,
+    assetsDir: input.assetsDir,
+    recipients: input.selected.batch.length ? input.selected.batch : all,
+    hasUnsubscribeLink: Boolean((PUBLIC_URL && UNSUB_SECRET) || process.env.MAILROOM_UNSUBSCRIBE_MAILTO),
+  });
+
   return {
     index: i,
-    total: input.parsed.recipients.length,
+    total: all.length,
     to: rec._email,
     name: rec._name,
     company: rec._company,
-    subject: renderSubject(input.subject, rec),
+    from: cfg.from,
+    replyTo: cfg.replyTo || '',
+    subject: renderSubject(input.subject, renderRec),
     inline: attachmentsFor(raw, input.assetsDir).length,
-    alreadySent: input.alreadySent.has(rec._email.toLowerCase()),
+    alreadySent: input.alreadySent.has(key),
+    suppressed: input.suppressed.has(key),
     source: input.source,
     html: inlineForPreview(raw, input.assetsDir),
-    willSend: input.parsed.recipients.filter((r) => !input.alreadySent.has(r._email.toLowerCase())).length,
-    skipped: input.parsed.recipients.filter((r) => input.alreadySent.has(r._email.toLowerCase())).length,
+    text: htmlToText(raw),
+    willSend: input.selected.batch.length,
+    skipped: input.selected.alreadySentCount,
+    suppressedCount: input.selected.suppressedCount,
+    truncated: input.selected.truncated,
     invalid: input.parsed.invalid,
     duplicates: input.parsed.duplicates,
-    truncated: input.parsed.truncated,
+    variables: preflight.variables,
+    preflight,
   };
 }
 
@@ -459,7 +521,6 @@ function runningJob() {
 }
 
 function createJob() {
-  // One campaign at a time: two runs would double-send whatever they share.
   if (runningJob()) {
     const err = new Error('A campaign is already running — wait for it to finish');
     err.status = 409;
@@ -475,11 +536,10 @@ function createJob() {
     summary: null,
     startedAt: new Date().toISOString(),
   };
-  job.finished = new Promise((resolve) => { job.resolveFinished = resolve; });
+  job.finished = new Promise((resolveDone) => { job.resolveFinished = resolveDone; });
   jobs.set(job.id, job);
   activeJobId = job.id;
 
-  // Keep memory bounded on a long-lived server, but never drop a live job.
   if (jobs.size > 20) {
     for (const [id, old] of jobs) {
       if (jobs.size <= 20) break;
@@ -490,14 +550,24 @@ function createJob() {
   return job;
 }
 
-function emit(job, event) {
-  // Replay buffers thousands of lines in a big campaign; bound it.
-  if (job.events.length < 20000) job.events.push(event);
+function formatSse(seq, event) {
+  return `id: ${seq}\ndata: ${JSON.stringify({ ...event, seq })}\n\n`;
+}
 
-  const frame = `data: ${JSON.stringify(event)}\n\n`;
-  for (const client of job.clients) client.write(frame);
+function emit(job, event) {
+  const record = recordJobEvent(job, event);
+  const frame = formatSse(record.seq, event);
+  for (const client of [...job.clients]) {
+    try {
+      client.write(frame);
+    } catch {
+      job.clients.delete(client);
+    }
+  }
   if (event.type === 'done') {
-    for (const client of job.clients) client.end();
+    for (const client of job.clients) {
+      try { client.end(); } catch { /* already closed */ }
+    }
     job.clients.clear();
     job.done = true;
     job.summary = event.summary;
@@ -506,13 +576,10 @@ function emit(job, event) {
   }
 }
 
-/**
- * Runs a campaign in the background and streams progress through a job.
- * Used by POST /api/send and by the scheduler.
- */
 function startCampaign(input, { delay = 0 } = {}) {
   const cfg = resolveSmtpConfig();
   const job = createJob();
+  const batch = input.recipients ?? input.selected?.batch ?? input.parsed.recipients;
 
   (async () => {
     const mailer = createMailer(cfg);
@@ -525,19 +592,28 @@ function startCampaign(input, { delay = 0 } = {}) {
       }
       emit(job, {
         type: 'start',
-        total: input.parsed.recipients.length,
-        skipped: input.alreadySent.size,
+        total: batch.length,
+        skipped: input.selected?.alreadySentCount ?? input.alreadySent.size,
+        suppressed: input.selected?.suppressedCount ?? 0,
         delay,
         campaign: input.campaignId || null,
       });
       await runCampaign({
-        recipients: input.parsed.recipients,
+        recipients: batch,
         templateHtml: input.templateHtml,
         subjectTemplate: input.subject,
         assetsDir: input.assetsDir,
         campaignId: input.campaignId,
         alreadySent: input.alreadySent,
+        suppressed: input.suppressed || new Set(),
+        suppressionsPath: SUPPRESSIONS_PATH,
+        logSkips: false,
         delayMs: delay,
+        jitterRatio: delay >= 1000 ? 0.15 : 0,
+        replyTo: cfg.replyTo || '',
+        unsubscribeMailto: process.env.MAILROOM_UNSUBSCRIBE_MAILTO || '',
+        publicUrl: PUBLIC_URL,
+        unsubscribeSecret: UNSUB_SECRET,
         mailer,
         logPath: LOG_PATH,
         shouldStop: () => job.cancelled,
@@ -554,165 +630,99 @@ function startCampaign(input, { delay = 0 } = {}) {
   return job;
 }
 
-// ── Scheduled campaigns ──────────────────────────────────────────────
-// The queue lives in a JSON file next to the send log, so a restart keeps it.
-// Each entry stores its recipients at the moment it was scheduled: editing a
-// CSV later cannot change what a queued send will do.
-function readSchedule() {
-  if (!existsSync(SCHEDULE_PATH)) return [];
-  try {
-    const parsed = JSON.parse(readFileSync(SCHEDULE_PATH, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (err) {
-    console.error('[schedule] unreadable file:', err.message);
-    return [];
-  }
+const scheduler = createScheduler({
+  schedulePath: SCHEDULE_PATH,
+  templateDir: TEMPLATE_DIR,
+  logPath: LOG_PATH,
+  suppressionsPath: SUPPRESSIONS_PATH,
+  graceMs: GRACE_MS,
+  tickMs: TICK_MS,
+  startCampaign,
+  runningJob,
+  delayFrom,
+  safePath,
+  assetsDirFor,
+  rel,
+  isShuttingDown: () => shuttingDown,
+});
+
+export function startScheduler() {
+  return scheduler.start();
 }
 
-function writeSchedule(entries) {
-  const staging = `${SCHEDULE_PATH}.tmp`;
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
+function writeAtomicFile(target, content, encoding = 'utf8') {
+  mkdirSync(dirname(target), { recursive: true });
+  const staging = `${target}.tmp`;
   try {
-    writeFileSync(staging, JSON.stringify(entries, null, 2));
-    renameSync(staging, SCHEDULE_PATH);
+    if (Buffer.isBuffer(content)) writeFileSync(staging, content);
+    else writeFileSync(staging, content, encoding);
+    renameSync(staging, target);
   } catch (err) {
     rmSync(staging, { force: true });
     throw err;
   }
 }
 
-function scheduleView() {
-  return readSchedule()
-    .slice()
-    .sort((a, b) => String(a.at).localeCompare(String(b.at)))
-    .map((entry) => ({
-      id: entry.id,
-      at: entry.at,
-      campaign: entry.campaign || '',
-      subject: entry.subject,
-      recipients: (entry.recipients || []).length,
-      template: entry.template,
-      status: entry.status,
-      error: entry.error || null,
-      result: entry.result || null,
-      createdAt: entry.createdAt || null,
-    }));
-}
-
-function templateFor(entry) {
-  const path = safePath(entry.template, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
-  return { path, html: readFileSync(path, 'utf8'), assetsDir: assetsDirFor(path) };
-}
-
-/** Runs one due entry; the caller has already marked it "sending". */
-async function fireScheduled(entry, list) {
-  try {
-    const template = templateFor(entry);
-    const campaignId = String(entry.campaign || '');
-    const recipients = (entry.recipients || []).map((r) => ({
-      _email: r.email,
-      _name: r.name || '',
-      _company: r.company || '',
-    }));
-    if (!recipients.length) throw new Error('The scheduled list has no recipients');
-
-    const job = startCampaign({
-      recipients,
-      parsed: { recipients },
-      templateHtml: template.html,
-      assetsDir: template.assetsDir,
-      subject: entry.subject,
-      campaignId,
-      alreadySent: sentAddresses(readLog(LOG_PATH), campaignId),
-    }, { delay: delayFrom(entry.delay) });
-
-    const summary = await job.finished;
-    entry.result = {
-      sent: summary?.sent || 0,
-      failed: summary?.failed || 0,
-      skipped: summary?.skipped || 0,
-    };
-    entry.status = summary?.error || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
-    if (summary?.error) entry.error = summary.error;
-  } catch (err) {
-    entry.status = 'failed';
-    entry.error = err.message;
-  } finally {
-    writeSchedule(list);
-  }
-}
-
-let schedulerTimer = null;
-let ticking = false;
-
-async function tick() {
-  if (ticking) return;
-  ticking = true;
-  try {
-    const list = readSchedule();
-    const now = Date.now();
-    let changed = false;
-
-    // Keep the queue file from growing forever: finished entries are history,
-    // not state, and 60 days of it is plenty.
-    const cutoff = now - 60 * 24 * 60 * 60 * 1000;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const entry = list[i];
-      const finished = entry.status !== 'pending' && entry.status !== 'sending';
-      if (finished && Date.parse(entry.at) < cutoff) {
-        list.splice(i, 1);
-        changed = true;
-      }
+function safeTemplateWritePath({ path: rawPath, name: rawName }) {
+  if (rawPath) {
+    const value = String(rawPath).trim();
+    const absolute = resolve(ROOT, value);
+    if (!isInside(absolute, [TEMPLATE_DIR]) || !['.html', '.htm'].includes(extname(absolute).toLowerCase())) {
+      throw new Error(`Not allowed: ${value}`);
     }
-
-    // Anything that came due long before the server was up is not sent late.
-    for (const entry of list) {
-      if (entry.status === 'pending' && Date.parse(entry.at) < now - GRACE_MS) {
-        entry.status = 'missed';
-        entry.error = 'The server was not running at the scheduled time';
-        changed = true;
-      }
+    if (realRoot(dirname(absolute)) !== realRoot(TEMPLATE_DIR)) {
+      throw new Error(`Not allowed: ${value}`);
     }
-    if (changed) writeSchedule(list);
-
-    if (runningJob()) return;
-    const due = list.find((entry) => entry.status === 'pending' && Date.parse(entry.at) <= Date.now());
-    if (!due) return;
-
-    due.status = 'sending';
-    writeSchedule(list);
-    await fireScheduled(due, list);
-  } catch (err) {
-    console.error('[schedule] tick failed:', err.message);
-  } finally {
-    ticking = false;
+    if (existsSync(absolute) && (lstatSync(absolute).isSymbolicLink() || !isInside(realpathSync(absolute), [realRoot(TEMPLATE_DIR)]))) {
+      throw new Error(`Not allowed: ${value}`);
+    }
+    return absolute;
   }
-}
 
-/**
- * A crash or restart can leave an entry marked "sending" with no job behind
- * it. Nothing is running this early in the process, so put it back in line;
- * the grace window decides whether it still goes out.
- */
-function recoverSchedule() {
-  const list = readSchedule();
-  let changed = false;
-  for (const entry of list) {
-    if (entry.status !== 'sending') continue;
-    entry.status = 'pending';
-    entry.error = null;
-    changed = true;
+  const raw = String(rawName || '').trim();
+  if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..')) {
+    throw new Error('Not allowed: invalid template name');
   }
-  if (changed) writeSchedule(list);
+  const slug = raw
+    .replace(/\.html?$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!slug) throw new Error('Template name is required');
+  return join(TEMPLATE_DIR, `${slug}.html`);
 }
 
-/** Starts the queue timer; safe to call twice. */
-export function startScheduler() {
-  if (schedulerTimer) return;
-  recoverSchedule();
-  schedulerTimer = setInterval(() => { tick().catch(() => {}); }, Math.max(100, TICK_MS));
-  setTimeout(() => tick().catch(() => {}), 250).unref();
-  return schedulerTimer;
+function renderHtmlResponse(res, code, title, heading, message, extra = '') {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#ded9cb;color:#1c1b16}.card{width:min(420px,100%);background:#fbf8f0;border:1px solid #1c1b16;box-shadow:6px 6px 0 rgba(28,27,22,.12);padding:22px}h1{font-size:18px;margin:0 0 10px}p{margin:0 0 16px;font-size:14px;line-height:1.5;color:#4a463c}button{padding:10px 14px;font:inherit;font-weight:600;color:#fbf8f0;background:#1c1b16;border:1px solid #1c1b16;cursor:pointer}code{font-family:ui-monospace,monospace;font-size:13px}</style></head><body><div class="card"><h1>${escapeHtml(heading)}</h1><p>${message}</p>${extra}</div></body></html>`;
+  res.statusCode = code;
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Length', Buffer.byteLength(html));
+  res.end(html);
 }
+
+const DEFAULT_TEMPLATE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Newsletter</title>
+</head>
+<body style="margin:0;padding:24px;background:#f4f1ea;font-family:Georgia,serif;color:#1c1b16;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #ded8cb;">
+    <tr><td style="padding:28px;">
+      <p style="margin:0 0 16px;font-size:16px;line-height:1.5;">Hello {{name | Member}},</p>
+      <p style="margin:0 0 16px;font-size:16px;line-height:1.6;">Write your message here.</p>
+      <p style="margin:24px 0 0;font-size:12px;color:#6f6a5e;">
+        <a href="{{unsubscribe_url}}" style="color:#6f6a5e;">Unsubscribe</a>
+      </p>
+    </td></tr>
+  </table>
+</body>
+</html>
+`;
 
 // ── Static page ──────────────────────────────────────────────────────
 const STATIC = {
@@ -721,6 +731,7 @@ const STATIC = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/login.html': ['login.html', 'text/html; charset=utf-8'],
+  '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
 };
 
@@ -740,21 +751,31 @@ function serveStatic(res, pathname) {
 }
 
 // ── Routes ───────────────────────────────────────────────────────────
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "frame-src 'self'",
+  "connect-src 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
 async function route(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', CSP);
 
-  // Reject requests that did not arrive on a loopback name. Without this a
-  // public DNS entry pointing at 127.0.0.1 could drive this server from a
-  // browser and use the stored SMTP credentials.
   const host = String(req.headers.host || '').toLowerCase();
   if (LOOPBACK && PORT !== 0 && host && !ALLOWED_HOSTS.has(host)) {
     return fail(res, 403, 'Unexpected Host header');
   }
 
   const origin = String(req.headers.origin || '').toLowerCase();
-  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+  if (!isOriginAllowed(origin, host)) {
     return fail(res, 403, 'Cross-origin request refused');
   }
 
@@ -767,10 +788,58 @@ async function route(req, res) {
     return;
   }
 
-  // Liveness only, and deliberately unauthenticated so a container health
-  // check keeps working when MAILROOM_PASSWORD is set. Carries no settings.
   if (req.method === 'GET' && pathname === '/api/health') {
     return json(res, 200, { ok: true, version: APP_VERSION });
+  }
+
+  // ── Public one-click unsubscribe (scanner-safe GET, RFC 8058 POST) ─
+  if (pathname === '/unsubscribe' && (req.method === 'GET' || req.method === 'POST')) {
+    let token = url.searchParams.get('token') || '';
+    if (!token && req.method === 'POST') {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 8192) break;
+        chunks.push(chunk);
+      }
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      if (rawBody.startsWith('{')) {
+        try { token = JSON.parse(rawBody).token || ''; } catch { /* ignore */ }
+      } else {
+        token = new URLSearchParams(rawBody).get('token') || '';
+      }
+    }
+
+    const verified = verifyUnsubscribeToken(token, UNSUB_SECRET);
+    if (!verified) {
+      return renderHtmlResponse(res, 400, 'Invalid link — Mailroom', 'Invalid unsubscribe link', 'This unsubscribe link is invalid or malformed.');
+    }
+
+    if (req.method === 'GET') {
+      const action = `/unsubscribe?token=${encodeURIComponent(token)}`;
+      const form = `<form method="POST" action="${escapeHtml(action)}"><button type="submit">Confirm unsubscribe</button></form>`;
+      return renderHtmlResponse(
+        res,
+        200,
+        'Unsubscribe — Mailroom',
+        'Unsubscribe from future emails?',
+        `Confirm removal for <code>${escapeHtml(verified.email)}</code>.`,
+        form,
+      );
+    }
+
+    addSuppressions(SUPPRESSIONS_PATH, [verified.email], {
+      reason: 'unsubscribed',
+      note: verified.campaign ? `campaign:${verified.campaign}` : 'one-click',
+    });
+    return renderHtmlResponse(
+      res,
+      200,
+      'Unsubscribed — Mailroom',
+      'You have been unsubscribed',
+      `<code>${escapeHtml(verified.email)}</code> will no longer receive campaigns from this Mailroom.`,
+    );
   }
 
   // ── Password gate ──────────────────────────────────────────────────
@@ -781,9 +850,7 @@ async function route(req, res) {
     const ip = req.socket.remoteAddress || 'local';
     if (tooManyAttempts(ip)) return fail(res, 429, 'Too many attempts — wait a minute');
 
-    const given = Buffer.from(String(body.password || ''));
-    const ok = given.length === Buffer.byteLength(PASSWORD)
-      && timingSafeEqual(given, Buffer.from(PASSWORD));
+    const ok = timingSafeEqual(sha256(body.password || ''), sha256(PASSWORD));
     noteAttempt(ip, ok);
     if (!ok) return fail(res, 401, 'Wrong password');
 
@@ -798,7 +865,7 @@ async function route(req, res) {
     return json(res, 200, { ok: true });
   }
 
-  const publicPath = pathname === '/login.html' || pathname === '/favicon.svg';
+  const publicPath = pathname === '/login.html' || pathname === '/login.js' || pathname === '/favicon.svg';
   if (AUTH_ON && !publicPath && !isAuthed(req)) {
     if (pathname.startsWith('/api/')) return fail(res, 401, 'Sign in required');
     res.statusCode = 302;
@@ -811,6 +878,7 @@ async function route(req, res) {
 
   if (req.method === 'GET' && pathname === '/api/state') {
     const entries = readLog(LOG_PATH);
+    const suppressions = readSuppressions(SUPPRESSIONS_PATH);
     const cfg = resolveSmtpConfig();
     return json(res, 200, {
       app: { name: 'Mailroom', version: APP_VERSION },
@@ -825,8 +893,9 @@ async function route(req, res) {
       log: {
         path: rel(LOG_PATH),
         entries: entries.length,
-        campaigns: campaignSummaries(entries).slice(0, 12),
+        campaigns: campaignSummaries(entries).slice(0, 20),
       },
+      suppressions: { count: suppressions.length },
       defaults: { delay: 4000, campaign: suggestedCampaign() },
       platform: process.platform,
     });
@@ -841,6 +910,8 @@ async function route(req, res) {
       secure: cfg.secure,
       user: cfg.user,
       from: cfg.from,
+      replyTo: cfg.replyTo,
+      isLocal: cfg.isLocal,
       passwordSet: Boolean(cfg.pass),
       configured: cfg.configured,
       configPath: rel(configFile.path),
@@ -852,10 +923,11 @@ async function route(req, res) {
     const body = await readJson(req);
     const cfg = smtpConfigFrom(body);
     if (!cfg.configured) return fail(res, 400, 'Fill in the server and the mailbox first');
+    if (cfg.replyTo && !emailRe.test(cfg.replyTo)) return fail(res, 400, 'Enter a valid Reply-To email address');
     const mailer = createMailer(cfg);
     const result = await mailer.verify();
     mailer.close();
-    return json(res, 200, { ...result, smtp: { host: cfg.host, port: cfg.port, user: cfg.user, from: cfg.from } });
+    return json(res, 200, { ...result, smtp: { host: cfg.host, port: cfg.port, user: cfg.user, from: cfg.from, replyTo: cfg.replyTo, secure: cfg.secure } });
   }
 
   if (req.method === 'POST' && pathname === '/api/settings') {
@@ -863,8 +935,9 @@ async function route(req, res) {
     const cfg = smtpConfigFrom(body);
 
     if (!cfg.host) return fail(res, 400, 'SMTP host is required');
-    if (!cfg.user) return fail(res, 400, 'Mailbox address is required');
-    if (!cfg.pass) return fail(res, 400, 'An app password is required');
+    if (!cfg.isLocal && !cfg.user) return fail(res, 400, 'Mailbox address is required');
+    if (!cfg.isLocal && !cfg.pass) return fail(res, 400, 'An app password is required');
+    if (cfg.replyTo && !emailRe.test(cfg.replyTo)) return fail(res, 400, 'Enter a valid Reply-To email address');
     if (!cfg.configured) return fail(res, 400, 'Those settings are incomplete');
 
     let verified = false;
@@ -891,36 +964,44 @@ async function route(req, res) {
     return json(res, 200, previewFor(input, body.index));
   }
 
-  // Who is in a saved CSV — shown under the picker so the list is visible.
   if (req.method === 'POST' && pathname === '/api/roster') {
     const body = await readJson(req);
     const csvPath = safePath(body.csv, { roots: [DATA_DIR], ext: ['.csv'] });
-    const limit = Number(body.limit);
-    const parsed = recipientsFromFile(csvPath, {
-      limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity,
-    });
+    const rawLimit = Number(body.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : Infinity;
+    const parsed = recipientsFromFile(csvPath);
     const campaignId = String(body.campaign ?? '').trim();
     const alreadySent = sentAddresses(readLog(LOG_PATH), campaignId);
+    const suppressed = suppressedAddresses(readSuppressions(SUPPRESSIONS_PATH));
+    const selected = selectCampaignBatch(parsed.recipients, { alreadySent, suppressed, limit });
+    const batchSet = new Set(selected.batch.map((r) => r._email.toLowerCase()));
     const shown = parsed.recipients.slice(0, 1000);
 
     return json(res, 200, {
       path: rel(csvPath),
       total: parsed.recipients.length,
       shown: shown.length,
+      capped: parsed.recipients.length > shown.length,
       invalid: parsed.invalid,
       duplicates: parsed.duplicates,
-      truncated: parsed.truncated,
-      sentCount: parsed.recipients.filter((r) => alreadySent.has(r._email.toLowerCase())).length,
-      recipients: shown.map((rec) => ({
-        email: rec._email,
-        name: rec._name,
-        company: rec._company,
-        sent: alreadySent.has(rec._email.toLowerCase()),
-      })),
+      truncated: selected.truncated,
+      willSend: selected.batch.length,
+      sentCount: selected.alreadySentCount,
+      suppressedCount: selected.suppressedCount,
+      recipients: shown.map((rec) => {
+        const key = rec._email.toLowerCase();
+        return {
+          email: rec._email,
+          name: rec._name,
+          company: rec._company,
+          sent: alreadySent.has(key),
+          suppressed: suppressed.has(key),
+          inBatch: batchSet.has(key),
+        };
+      }),
     });
   }
 
-  // Save a pasted list as a CSV in data/ so it can be reused or edited.
   if (req.method === 'POST' && pathname === '/api/recipients') {
     const body = await readJson(req);
     const text = String(body.text ?? '').trim();
@@ -929,15 +1010,8 @@ async function route(req, res) {
     if (!parsed.recipients.length) return fail(res, 400, 'No valid email addresses to save');
 
     const target = nextCsvPath(body.name || parsed.recipients[0]._email.replace(/@.*$/, '') + '-list');
-    // Write then rename, so a crash cannot leave a half-written recipient file.
-    const staging = `${target}.tmp`;
-    try {
-      writeFileSync(staging, recipientsToCsv(parsed.recipients), 'utf8');
-      renameSync(staging, target);
-    } catch (err) {
-      rmSync(staging, { force: true });
-      throw err;
-    }
+    writeAtomicFile(target, recipientsToCsv(parsed.recipients));
+    csvInventoryCache.delete(target);
     return json(res, 201, {
       path: rel(target),
       name: target.split(sep).pop(),
@@ -945,6 +1019,260 @@ async function route(req, res) {
       duplicates: parsed.duplicates,
       invalid: parsed.invalid,
     });
+  }
+
+  // ── CSV upload & delete ────────────────────────────────────────────
+  if (req.method === 'POST' && pathname === '/api/csv/upload') {
+    const body = await readJson(req, 8 * 1024 * 1024);
+    const content = String(body.content ?? '').replace(/^\uFEFF/, '');
+    if (!content.trim()) return fail(res, 400, 'CSV file is empty');
+    const parsed = parseRecipients(content);
+    if (!parsed.recipients.length) return fail(res, 400, 'No valid email addresses found in CSV');
+
+    const baseName = String(body.name || 'recipients').replace(/\.csv$/i, '');
+    const target = nextCsvPath(baseName);
+    writeAtomicFile(target, content.endsWith('\n') ? content : `${content}\n`);
+    csvInventoryCache.delete(target);
+    return json(res, 201, {
+      path: rel(target),
+      name: basename(target),
+      recipients: parsed.recipients.length,
+      invalid: parsed.invalid,
+      duplicates: parsed.duplicates,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/csv/delete') {
+    const body = await readJson(req);
+    const csvPath = safePath(body.path, { roots: [DATA_DIR], ext: ['.csv'] });
+    rmSync(csvPath, { force: true });
+    csvInventoryCache.delete(csvPath);
+    return json(res, 200, { ok: true });
+  }
+
+  // ── Template studio & inline assets ────────────────────────────────
+  if (req.method === 'GET' && pathname === '/api/templates/read') {
+    const templatePath = safePath(url.searchParams.get('path'), { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
+    const assetsDir = assetsDirFor(templatePath);
+    const assets = assetsDir
+      ? readdirSync(assetsDir)
+          .filter((name) => !name.startsWith('.'))
+          .filter((name) => !lstatSync(join(assetsDir, name)).isSymbolicLink())
+          .sort()
+          .map((name) => ({
+            name,
+            cid: name.replace(/\.[^.]+$/, ''),
+            size: statSync(join(assetsDir, name)).size,
+          }))
+      : [];
+    return json(res, 200, {
+      path: rel(templatePath),
+      name: basename(templatePath),
+      html: readFileSync(templatePath, 'utf8'),
+      assetsDir: assetsDir ? rel(assetsDir) : null,
+      assets,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/templates/save') {
+    const body = await readJson(req, 4 * 1024 * 1024);
+    const target = safeTemplateWritePath({ path: body.path, name: body.name });
+    const existed = existsSync(target);
+    const html = body.html !== undefined ? String(body.html) : DEFAULT_TEMPLATE_HTML;
+    if (!html.trim()) return fail(res, 400, 'Template HTML cannot be empty');
+    writeAtomicFile(target, html);
+    const assetsDir = assetsDirFor(target);
+    return json(res, existed ? 200 : 201, {
+      path: rel(target),
+      name: basename(target),
+      assetsDir: assetsDir ? rel(assetsDir) : null,
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/templates/duplicate') {
+    const body = await readJson(req);
+    const srcPath = safePath(body.path, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
+    const target = safeTemplateWritePath({ name: body.name || `${basename(srcPath).replace(/\.html?$/i, '')}-copy` });
+    if (existsSync(target)) return fail(res, 409, 'A template with that name already exists');
+
+    writeAtomicFile(target, readFileSync(srcPath, 'utf8'));
+    const srcAssets = assetsDirFor(srcPath);
+    const dstAssets = target.replace(/\.html?$/i, '') + '-assets';
+    if (srcAssets) {
+      if (existsSync(dstAssets)) {
+        if (lstatSync(dstAssets).isSymbolicLink() || !isInside(realpathSync(dstAssets), [realRoot(TEMPLATE_DIR)])) {
+          throw new Error('Not allowed: invalid asset directory');
+        }
+      } else {
+        mkdirSync(dstAssets, { recursive: true });
+      }
+      for (const file of readdirSync(srcAssets)) {
+        if (file.startsWith('.')) continue;
+        const full = join(srcAssets, file);
+        if (lstatSync(full).isSymbolicLink() || !statSync(full).isFile()) continue;
+        copyFileSync(full, join(dstAssets, file));
+      }
+    }
+    return json(res, 201, { path: rel(target), name: basename(target) });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/templates/delete') {
+    const body = await readJson(req);
+    const templatePath = safePath(body.path, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
+    const assetsDir = assetsDirFor(templatePath);
+    rmSync(templatePath, { force: true });
+    if (assetsDir) rmSync(assetsDir, { recursive: true, force: true });
+    return json(res, 200, { ok: true });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/templates/assets') {
+    const body = await readJson(req, 8 * 1024 * 1024);
+    const templatePath = safePath(body.template, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
+    const rawName = String(body.filename || '').trim();
+    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+      return fail(res, 400, 'Invalid image filename');
+    }
+    const ext = extname(rawName).toLowerCase();
+    if (!IMAGE_EXTS.has(ext)) {
+      return fail(res, 400, 'Unsupported image type (use .png, .jpg, .gif, or .webp)');
+    }
+    const stem = rawName.slice(0, -ext.length).replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!stem) return fail(res, 400, 'Invalid image filename');
+
+    const b64 = String(body.dataBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!b64) return fail(res, 400, 'Missing image data');
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length || buf.length > 5 * 1024 * 1024) {
+      return fail(res, 400, 'Image must be between 1 byte and 5 MB');
+    }
+
+    const assetsDir = templatePath.replace(/\.html?$/i, '') + '-assets';
+    const tplRootReal = realRoot(TEMPLATE_DIR);
+    if (existsSync(assetsDir)) {
+      if (lstatSync(assetsDir).isSymbolicLink() || !isInside(realpathSync(assetsDir), [tplRootReal])) {
+        return fail(res, 400, 'Not allowed: asset folder cannot point outside templates/');
+      }
+    } else {
+      mkdirSync(assetsDir, { recursive: true });
+    }
+    const file = `${stem}${ext}`;
+    const dest = join(assetsDir, file);
+    if (existsSync(dest) && (lstatSync(dest).isSymbolicLink() || !isInside(realpathSync(dest), [tplRootReal]))) {
+      return fail(res, 400, 'Not allowed: destination symlink outside templates/');
+    }
+    writeAtomicFile(dest, buf);
+    return json(res, 201, {
+      filename: file,
+      cid: stem,
+      size: buf.length,
+      assetsDir: rel(assetsDir),
+    });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/templates/assets/delete') {
+    const body = await readJson(req);
+    const templatePath = safePath(body.template, { roots: [TEMPLATE_DIR], ext: ['.html', '.htm'] });
+    const assetsDir = assetsDirFor(templatePath);
+    if (!assetsDir) return fail(res, 404, 'No asset folder for this template');
+    const rawName = String(body.filename || '').trim();
+    if (!rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+      return fail(res, 400, 'Invalid filename');
+    }
+    const full = safePath(join(rel(assetsDir), rawName), { roots: [assetsDir] });
+    rmSync(full, { force: true });
+    return json(res, 200, { ok: true });
+  }
+
+  // ── Suppressions ───────────────────────────────────────────────────
+  if (req.method === 'GET' && pathname === '/api/suppressions') {
+    const entries = readSuppressions(SUPPRESSIONS_PATH);
+    return json(res, 200, { entries, total: entries.length });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/suppressions') {
+    const body = await readJson(req);
+    const raw = body.text ?? body.emails ?? body.email ?? '';
+    if (!String(raw).trim() && !Array.isArray(raw)) return fail(res, 400, 'Enter at least one email address');
+    const result = addSuppressions(SUPPRESSIONS_PATH, raw, {
+      reason: body.reason || 'manual',
+      note: body.note || '',
+    });
+    if (!result.added && !result.updated) return fail(res, 400, 'No valid email addresses found');
+    return json(res, 200, result);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/suppressions/remove') {
+    const body = await readJson(req);
+    const email = String(body.email || '').trim();
+    if (!email) return fail(res, 400, 'Email is required');
+    return json(res, 200, removeSuppression(SUPPRESSIONS_PATH, email));
+  }
+
+  // ── Campaign reports & CSV exports ─────────────────────────────────
+  if (req.method === 'GET' && pathname === '/api/campaigns') {
+    const entries = readLog(LOG_PATH);
+    return json(res, 200, { campaigns: campaignSummaries(entries) });
+  }
+
+  const exportMatch = pathname.match(/^\/api\/campaigns\/([^/]+)\/export$/);
+  if (req.method === 'GET' && exportMatch) {
+    let campaignId;
+    try {
+      campaignId = decodeURIComponent(exportMatch[1]);
+    } catch {
+      return fail(res, 400, 'Invalid campaign name');
+    }
+    const kind = url.searchParams.get('kind') || 'sent';
+    if (!['sent', 'failed', 'unsent'].includes(kind)) {
+      return fail(res, 400, 'Invalid export kind (expected sent, failed, or unsent)');
+    }
+    const csvParam = url.searchParams.get('csv') || '';
+    const csvRecipients = csvParam
+      ? recipientsFromFile(safePath(csvParam, { roots: [DATA_DIR], ext: ['.csv'] })).recipients
+      : [];
+    if (kind === 'unsent' && !csvParam) {
+      return fail(res, 400, 'Select a recipient CSV to compute unsent addresses');
+    }
+
+    const entries = readLog(LOG_PATH);
+    const suppressed = suppressedAddresses(readSuppressions(SUPPRESSIONS_PATH));
+    const lists = campaignDeliveryLists(entries, csvRecipients, campaignId, suppressed);
+
+    let csvText;
+    if (kind === 'sent') {
+      csvText = formatReportCsv(lists.sent, [
+        { key: 'email', label: 'email' },
+        { key: 'name', label: 'name' },
+        { key: 'company', label: 'company' },
+        { key: 'at', label: 'sent_at' },
+      ]);
+    } else if (kind === 'failed') {
+      csvText = formatReportCsv(lists.failed, [
+        { key: 'email', label: 'email' },
+        { key: 'name', label: 'name' },
+        { key: 'company', label: 'company' },
+        { key: 'error', label: 'error' },
+        { key: 'at', label: 'failed_at' },
+      ]);
+    } else {
+      csvText = formatReportCsv(
+        lists.unsent.map((r) => ({ email: r._email, name: r._name, company: r._company })),
+        [
+          { key: 'email', label: 'email' },
+          { key: 'name', label: 'name' },
+          { key: 'company', label: 'company' },
+        ],
+      );
+    }
+
+    const safeName = campaignId.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'campaign';
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}-${kind}.csv"`);
+    res.setHeader('Content-Length', Buffer.byteLength(csvText));
+    res.end(csvText);
+    return;
   }
 
   if (req.method === 'POST' && pathname === '/api/verify') {
@@ -967,7 +1295,15 @@ async function route(req, res) {
     const cfg = resolveSmtpConfig();
     if (!cfg.configured) return fail(res, 400, 'SMTP credentials are not set');
 
-    const rec = { ...input.parsed.recipients[0], _email: to };
+    const baseRec = input.selected.batch[0] || input.parsed.recipients[0];
+    const unsubUrl = resolveUnsubscribeUrl({
+      email: to,
+      campaign: input.campaignId,
+      publicUrl: PUBLIC_URL,
+      secret: UNSUB_SECRET,
+      mailto: process.env.MAILROOM_UNSUBSCRIBE_MAILTO || '',
+    });
+    const rec = { ...baseRec, _email: to, ...(unsubUrl ? { _unsubscribe_url: unsubUrl } : {}) };
     const mailer = createMailer(cfg);
     const verify = await mailer.verify();
     if (!verify.ok) {
@@ -979,6 +1315,11 @@ async function route(req, res) {
       subject: renderSubject(input.subject, rec),
       html: render(input.templateHtml, rec),
       assetsDir: input.assetsDir,
+      replyTo: cfg.replyTo || '',
+      unsubscribeMailto: process.env.MAILROOM_UNSUBSCRIBE_MAILTO || '',
+      unsubscribeUrl: PUBLIC_URL && UNSUB_SECRET
+        ? resolveUnsubscribeUrl({ email: to, campaign: input.campaignId, publicUrl: PUBLIC_URL, secret: UNSUB_SECRET })
+        : '',
     });
     mailer.close();
     return json(res, 200, {
@@ -996,6 +1337,13 @@ async function route(req, res) {
     const input = resolveInput(body);
     const cfg = resolveSmtpConfig();
     if (!cfg.configured) return fail(res, 400, 'SMTP credentials are not set');
+    const hasUnsubLink = Boolean((PUBLIC_URL && UNSUB_SECRET) || process.env.MAILROOM_UNSUBSCRIBE_MAILTO);
+    if (templateNeedsUnsubscribeUrl(input.templateHtml, input.subject) && !hasUnsubLink) {
+      return fail(res, 400, 'Template uses {{unsubscribe_url}}, but neither MAILROOM_PUBLIC_URL nor MAILROOM_UNSUBSCRIBE_MAILTO is configured');
+    }
+    if (!input.selected.batch.length) {
+      return fail(res, 400, 'Nothing left to send in this selection');
+    }
 
     const delay = delayFrom(body.delay);
     let job;
@@ -1004,13 +1352,18 @@ async function route(req, res) {
     } catch (err) {
       return fail(res, err.status || 409, err.message);
     }
-    return json(res, 202, { jobId: job.id, total: input.parsed.recipients.length, skipped: input.alreadySent.size });
+    return json(res, 202, {
+      jobId: job.id,
+      total: input.selected.batch.length,
+      skipped: input.selected.alreadySentCount + input.selected.suppressedCount,
+      truncated: input.selected.truncated,
+    });
   }
 
   // ── Scheduled campaigns ───────────────────────────────────────────
   if (req.method === 'GET' && pathname === '/api/schedule') {
     return json(res, 200, {
-      entries: scheduleView(),
+      entries: scheduler.view(),
       now: new Date().toISOString(),
       graceMs: GRACE_MS,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -1020,67 +1373,58 @@ async function route(req, res) {
   if (req.method === 'POST' && pathname === '/api/schedule') {
     const body = await readJson(req);
     const input = resolveInput(body);
+    const hasUnsubLink = Boolean((PUBLIC_URL && UNSUB_SECRET) || process.env.MAILROOM_UNSUBSCRIBE_MAILTO);
+    if (templateNeedsUnsubscribeUrl(input.templateHtml, input.subject) && !hasUnsubLink) {
+      return fail(res, 400, 'Template uses {{unsubscribe_url}}, but neither MAILROOM_PUBLIC_URL nor MAILROOM_UNSUBSCRIBE_MAILTO is configured');
+    }
 
     const at = Date.parse(String(body.at || ''));
     if (!Number.isFinite(at)) return fail(res, 400, 'Pick a date and time');
     if (at < Date.now() + 1000) return fail(res, 400, 'Pick a time in the future');
 
-    const list = readSchedule();
-    const active = list.filter((e) => e.status === 'pending' || e.status === 'sending').length;
-    if (active >= 100) return fail(res, 400, 'Too many scheduled campaigns — finish or cancel some first');
+    const snapshotRecipients = Number.isFinite(input.limit)
+      ? input.selected.batch
+      : input.parsed.recipients;
+    if (!snapshotRecipients.length) {
+      return fail(res, 400, 'Nothing left to schedule in this selection');
+    }
 
-    const entry = {
-      id: randomUUID(),
-      at: new Date(at).toISOString(),
-      createdAt: new Date().toISOString(),
-      campaign: input.campaignId,
-      subject: input.subject,
-      template: rel(input.templatePath),
-      delay: delayFrom(body.delay),
-      recipients: input.parsed.recipients.map((r) => ({
-        email: r._email,
-        name: r._name,
-        company: r._company,
-      })),
-      status: 'pending',
-      error: null,
-      result: null,
-    };
-    list.push(entry);
-    writeSchedule(list);
+    const entry = await scheduler.add({
+      input: { ...input, parsed: { recipients: snapshotRecipients } },
+      atMs: at,
+      delay: body.delay,
+    });
 
     return json(res, 201, {
-      entry: scheduleView().find((e) => e.id === entry.id),
-      total: entry.recipients.length,
-      skipped: input.alreadySent.size,
+      entry,
+      total: snapshotRecipients.length,
+      skipped: input.selected.alreadySentCount + input.selected.suppressedCount,
     });
   }
 
-  const scheduleMatch = pathname.match(/^\/api\/schedule\/([\w-]+)\/(cancel|run)$/);
+  const scheduleMatch = pathname.match(/^\/api\/schedule\/([\w-]+)\/(cancel|run|reschedule)$/);
   if (req.method === 'POST' && scheduleMatch) {
-    const list = readSchedule();
-    const entry = list.find((e) => e.id === scheduleMatch[1]);
-    if (!entry) return fail(res, 404, 'Unknown scheduled campaign');
-
-    if (scheduleMatch[2] === 'cancel') {
-      if (entry.status !== 'pending' && entry.status !== 'missed') {
-        return fail(res, 409, `Cannot cancel a campaign that is ${entry.status}`);
-      }
-      entry.status = 'cancelled';
-      writeSchedule(list);
-      return json(res, 200, { ok: true });
+    const action = scheduleMatch[2];
+    if (action === 'reschedule') {
+      const body = await readJson(req);
+      const at = Date.parse(String(body.at || ''));
+      if (!Number.isFinite(at)) return fail(res, 400, 'Pick a date and time');
+      if (at < Date.now() + 1000) return fail(res, 400, 'Pick a time in the future');
+      const outcome = await scheduler.reschedule(scheduleMatch[1], at);
+      if (!outcome.found) return fail(res, 404, 'Unknown scheduled campaign');
+      if (outcome.conflict) return fail(res, 409, outcome.conflict);
+      return json(res, 200, { ok: true, entry: outcome.entry });
     }
 
-    if (entry.status === 'sending') return fail(res, 409, 'That campaign is sending already');
-    if (runningJob()) return fail(res, 409, 'A campaign is already running');
-    entry.at = new Date().toISOString();
-    entry.status = 'pending';
-    writeSchedule(list);
-    tick().catch(() => {});
-    return json(res, 202, { ok: true });
+    const outcome = action === 'cancel'
+      ? await scheduler.cancel(scheduleMatch[1])
+      : await scheduler.runNow(scheduleMatch[1]);
+
+    if (!outcome.found) return fail(res, 404, 'Unknown scheduled campaign');
+    if (outcome.conflict) return fail(res, 409, outcome.conflict);
+    return json(res, action === 'run' ? 202 : 200, { ok: true });
   }
 
-  // Lets a reloaded page re-attach to a campaign that is still sending.
   if (req.method === 'GET' && pathname === '/api/jobs/active') {
     const job = runningJob();
     if (!job) return json(res, 200, { jobId: null });
@@ -1106,13 +1450,17 @@ async function route(req, res) {
     res.setHeader('X-Accel-Buffering', 'no');
     res.write(': connected\n\n');
 
-    for (const event of job.events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    const lastId = Number(req.headers['last-event-id'] || 0) || 0;
+    for (const event of job.events) {
+      if (event.seq > lastId) res.write(formatSse(event.seq, event));
+    }
     if (job.done) return res.end();
 
     job.clients.add(res);
 
-    // Keep-alive comment: a silent stream is dropped by browsers and proxies.
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+    const ping = setInterval(() => {
+      try { res.write(': ping\n\n'); } catch { job.clients.delete(res); }
+    }, 15000);
     req.on('close', () => {
       clearInterval(ping);
       job.clients.delete(res);
@@ -1149,15 +1497,12 @@ function handleRequest(req, res) {
   });
 }
 
-/** HTTPS when a certificate/key pair is configured, plain HTTP otherwise. */
 function createServer() {
   const tls = tlsOptions();
   const created = tls
     ? https.createServer(tls, handleRequest)
     : http.createServer(handleRequest);
 
-  // A stuck client must not pin the process; SSE responses are unaffected
-  // because these limits cover receiving the request only.
   created.requestTimeout = 30000;
   created.headersTimeout = 15000;
   created.keepAliveTimeout = 5000;
@@ -1168,7 +1513,6 @@ function createServer() {
 let server = null;
 let started = null;
 
-/** Starts the HTTPS/HTTP server once; safe to await more than once. */
 export function startServer({ port = PORT, host = HOST } = {}) {
   if (started) return Promise.resolve(started);
   try {
@@ -1228,19 +1572,16 @@ let shuttingDown = false;
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {
-    if (shuttingDown) process.exit(1); // second Ctrl+C is a hard stop
+    if (shuttingDown) process.exit(1);
     shuttingDown = true;
 
-    if (schedulerTimer) clearInterval(schedulerTimer);
+    scheduler.stop();
 
-    // Stop cleanly: the message in flight finishes and is logged, the rest
-    // are never started. A scheduled entry stays pending and fires on the
-    // next start if it is still within the grace window.
     for (const job of jobs.values()) job.cancelled = true;
 
     const deadline = Date.now() + 8000;
     while (runningJob() && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolveDone) => setTimeout(resolveDone, 100));
     }
 
     server?.close(() => process.exit(0));

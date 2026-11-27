@@ -11,14 +11,25 @@ import {
   render,
   renderSubject,
   templateVariables,
+  htmlToText,
+  inspectTemplate,
+  selectCampaignBatch,
+  campaignDeliveryLists,
+  formatReportCsv,
+  addSuppressions,
+  recordJobEvent,
   attachmentsFor,
   inlineForPreview,
   sentAddresses,
   campaignSummaries,
   readLog,
+  createMailer,
   runCampaign,
+  signUnsubscribeToken,
+  verifyUnsubscribeToken,
   emailRe,
 } from '../src/lib/core.mjs';
+import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const workDir = () => mkdtempSync(join(tmpdir(), 'mailroom-core-'));
 
@@ -301,4 +312,208 @@ test('emailRe rejects obvious junk', () => {
   assert.equal(emailRe.test('a b@c.co'), false);
   assert.equal(emailRe.test('a@b'), false);
   assert.equal(emailRe.test('@b.co'), false);
+});
+
+test('render and renderSubject support fallback values while templateVariables keeps field names', () => {
+  const rec = { _email: 'a@b.co', _name: '', _company: 'A & B' };
+  assert.equal(render('Hi {{name | Member}} at {{company}}', rec), 'Hi Member at A &amp; B');
+  assert.equal(render('Hi {{name | <Friend>}}', rec), 'Hi &lt;Friend&gt;');
+  assert.equal(renderSubject('Hello {{name | O\'Brien & Co}}', rec), "Hello O'Brien & Co");
+  assert.deepEqual(templateVariables('{{name | Member}} {{company}} {{name}}'), ['name', 'company']);
+});
+
+test('htmlToText produces readable plain text without hidden preheaders or style blocks', () => {
+  const html = `
+    <style>.x{color:red}</style>
+    <div style="display:none;max-height:0;opacity:0">Hidden preview</div>
+    <h1>Welcome</h1>
+    <p>Hello <strong>Priya</strong>, visit <a href="https://example.com">our site</a>.</p>
+  `;
+  const text = htmlToText(html);
+  assert.match(text, /Welcome/);
+  assert.match(text, /Hello Priya, visit our site \(https:\/\/example\.com\)\./);
+  assert.doesNotMatch(text, /color:red/);
+  assert.doesNotMatch(text, /Hidden preview/);
+});
+
+test('selectCampaignBatch applies limit after skipping already-sent and suppressed addresses', () => {
+  const recipients = ['a@x.co', 'b@x.co', 'c@x.co', 'd@x.co', 'e@x.co'].map(recipient);
+  const res = selectCampaignBatch(recipients, {
+    alreadySent: new Set(['a@x.co', 'b@x.co']),
+    suppressed: new Set(['c@x.co']),
+    limit: 1,
+  });
+
+  assert.deepEqual(res.batch.map((r) => r._email), ['d@x.co']);
+  assert.equal(res.alreadySentCount, 2);
+  assert.equal(res.suppressedCount, 1);
+  assert.equal(res.unsentTotal, 2);
+  assert.equal(res.truncated, 1);
+});
+
+test('inspectTemplate flags missing cid assets, placeholder links, blank fields and size warnings', () => {
+  const dir = workDir();
+  try {
+    writeFileSync(join(dir, 'logo.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+    const bigHtml = `<img src="cid:logo"><img src="cid:missing"><a href="#preview-only-unsubscribe">Unsub</a>`
+      + `<p>Hi {{name}}, {{role | Member}}, {{city}}</p>${'a'.repeat(105 * 1024)}`;
+    const report = inspectTemplate({
+      templateHtml: bigHtml,
+      subjectTemplate: 'News for {{name}}',
+      assetsDir: dir,
+      recipients: [
+        { _email: 'a@b.co', _name: '', _company: 'Co', role: '', city: '' },
+        { _email: 'b@b.co', _name: 'Priya', _company: 'Co', role: '', city: 'Bharuch' },
+      ],
+    });
+    assert.deepEqual(report.missingAssets, ['missing']);
+    assert.equal(report.gmailClipRisk, true);
+    assert.ok(report.placeholderLinks.includes('#preview-only-unsubscribe'));
+    assert.deepEqual(report.variables, ['name', 'role', 'city']);
+    assert.deepEqual(report.blankVariables, [
+      { name: 'name', missingCount: 1 },
+      { name: 'city', missingCount: 1 },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('campaignDeliveryLists resolves latest status per address and computes unsent', () => {
+  const entries = [
+    { email: 'a@b.co', status: 'failed', error: '421 try again', campaign: 'c1', at: '2026-10-01T10:00:00Z' },
+    { email: 'a@b.co', status: 'sent', campaign: 'c1', at: '2026-10-01T11:00:00Z' },
+    { email: 'b@b.co', status: 'failed', error: '550 unknown user', campaign: 'c1', at: '2026-10-01T10:05:00Z' },
+    { email: 'x@other.co', status: 'failed', error: 'err', campaign: 'c2', at: '2026-10-01T10:00:00Z' },
+  ];
+  const csv = [recipient('a@b.co'), recipient('b@b.co'), recipient('c@b.co')];
+  const lists = campaignDeliveryLists(entries, csv, 'c1');
+
+  assert.deepEqual(lists.sent.map((r) => r.email), ['a@b.co']);
+  assert.deepEqual(lists.failed.map((r) => [r.email, r.error]), [['b@b.co', '550 unknown user']]);
+  assert.deepEqual(lists.unsent.map((r) => r._email), ['b@b.co', 'c@b.co']);
+});
+
+test('createMailer includes text alternative, replyTo and List-Unsubscribe headers', async (t) => {
+  const sink = await startSmtpSink();
+  const mailer = createMailer({
+    host: '127.0.0.1',
+    port: sink.port,
+    secure: false,
+    requireTLS: false,
+    user: '',
+    pass: '',
+    from: 'Sender <sender@local.test>',
+    replyTo: 'replies@local.test',
+    isLocal: true,
+    configured: true,
+  });
+  t.after(async () => {
+    mailer.close();
+    await sink.close();
+  });
+
+  const res = await mailer.send({
+    to: 'to@local.test',
+    subject: 'Test',
+    html: '<p>Hello world</p>',
+    unsubscribeMailto: 'unsub@local.test',
+  });
+  assert.equal(res.success, true);
+  assert.equal(sink.messages.length, 1);
+  const raw = sink.messages[0].data;
+  assert.match(raw, /Reply-To: replies@local\.test/i);
+  assert.match(raw, /List-Unsubscribe: <mailto:unsub@local\.test\?subject=Unsubscribe>/i);
+  assert.match(raw, /multipart\/alternative/i);
+  assert.match(raw, /Content-Type: text\/plain/i);
+  assert.match(raw, /Hello world/);
+});
+
+test('unsubscribe tokens verify authentic payloads and reject tampering', () => {
+  const secret = 'test-hmac-secret';
+  const token = signUnsubscribeToken({ email: 'Priya@Example.com', campaign: 'nov-2026' }, secret);
+  const verified = verifyUnsubscribeToken(token, secret);
+  assert.deepEqual(verified, { email: 'priya@example.com', campaign: 'nov-2026' });
+
+  const tampered = `${token.slice(0, -4)}dead`;
+  assert.equal(verifyUnsubscribeToken(tampered, secret), null);
+  assert.equal(verifyUnsubscribeToken('bad-token', secret), null);
+});
+
+test('htmlToText ignores out-of-range numeric HTML entities instead of throwing', () => {
+  const out = htmlToText('<p>Hello &#99999999; and &#x110000; world &#65;</p>');
+  assert.match(out, /Hello &#99999999; and &#x110000; world A/);
+});
+
+test('runCampaign re-checks suppressions mid-run before each send and refuses missing unsubscribe config', async () => {
+  const dir = workDir();
+  const logPath = join(dir, 'sent.jsonl');
+  const supPath = join(dir, 'suppressions.jsonl');
+  try {
+    const sent = [];
+    const summary = await runCampaign({
+      recipients: [recipient('a@b.co'), recipient('b@b.co')],
+      templateHtml: '<p>Hi</p>',
+      subjectTemplate: 'Hi',
+      delayMs: 0,
+      suppressionsPath: supPath,
+      logPath,
+      mailer: {
+        send: async ({ to }) => {
+          sent.push(to);
+          if (to === 'a@b.co') addSuppressions(supPath, ['b@b.co'], { reason: 'unsubscribed' });
+          return { success: true };
+        },
+      },
+    });
+    assert.deepEqual(sent, ['a@b.co']);
+    assert.equal(summary.sent, 1);
+    assert.equal(summary.skipped, 1);
+
+    await assert.rejects(
+      () => runCampaign({
+        recipients: [recipient('a@b.co')],
+        templateHtml: '<a href="{{unsubscribe_url}}">Unsub</a>',
+        subjectTemplate: 'Hi',
+        delayMs: 0,
+        mailer: { send: async () => ({ success: true }) },
+      }),
+      /unsubscribe_url/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('formatReportCsv neutralizes spreadsheet formula cells and campaignDeliveryLists excludes suppressed from unsent', () => {
+  const csv = formatReportCsv([
+    { email: 'a@b.co', name: '=CMD()', error: '+1+1', neg: '-2', at: '@SUM(A1)' },
+  ], [
+    { key: 'email', label: 'email' },
+    { key: 'name', label: 'name' },
+    { key: 'error', label: 'error' },
+    { key: 'neg', label: 'neg' },
+    { key: 'at', label: 'at' },
+  ]);
+  assert.match(csv, /'=CMD\(\),'\+1\+1,'-2,'@SUM\(A1\)/);
+
+  const lists = campaignDeliveryLists(
+    [{ email: 'a@b.co', status: 'sent', campaign: 'c1', at: '2026-10-01T10:00:00Z' }],
+    [recipient('a@b.co'), recipient('b@b.co'), recipient('c@b.co')],
+    'c1',
+    new Set(['b@b.co']),
+  );
+  assert.deepEqual(lists.unsent.map((r) => r._email), ['c@b.co']);
+});
+
+test('recordJobEvent keeps seq strictly monotonic past the 20,000-event replay buffer cap', () => {
+  const job = { events: [] };
+  recordJobEvent(job, { type: 'start', total: 20005 }, 5);
+  for (let i = 1; i <= 7; i++) recordJobEvent(job, { type: 'progress', index: i }, 5);
+  const done = recordJobEvent(job, { type: 'done', summary: { sent: 7 } }, 5);
+
+  assert.equal(job.events.length, 5);
+  assert.equal(job.events[0].type, 'start');
+  assert.equal(done.seq, 9);
+  assert.equal(job.events.at(-1).type, 'done');
 });

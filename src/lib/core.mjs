@@ -5,8 +5,9 @@
 // drift apart. Anything fatal is thrown as an Error; the callers decide
 // whether that means a non-zero exit or an HTTP 400.
 
-import { readFileSync, appendFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { extname } from 'node:path';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync, statSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { dirname, extname, join } from 'node:path';
 import nodemailer from 'nodemailer';
 import { resolveSmtpConfig } from './mailer.mjs';
 
@@ -164,14 +165,25 @@ export const escapeHtml = (s) => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
-/** `{{column}}` substitution for HTML bodies, escaped so a name cannot inject markup. */
-export const render = (tpl, rec) => String(tpl).replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, key) => {
+/** `{{column}}` or `{{column | fallback}}` substitution helpers. */
+const MERGE_RE = /\{\{\s*([\w.-]+)(?:\s*\|\s*([^}]*?))?\s*\}\}/g;
+
+function resolveMergeValue(rec, key, fallback) {
   const k = key.toLowerCase();
-  if (k === 'name') return escapeHtml(rec._name);
-  if (k === 'company') return escapeHtml(rec._company);
-  if (k === 'email') return escapeHtml(rec._email);
-  return escapeHtml(rec[k] ?? '');
-});
+  let raw;
+  if (k === 'name') raw = rec._name;
+  else if (k === 'company') raw = rec._company;
+  else if (k === 'email') raw = rec._email;
+  else if (k === 'unsubscribe_url') raw = rec._unsubscribe_url ?? rec.unsubscribe_url;
+  else raw = rec[k];
+  const text = raw === undefined || raw === null ? '' : String(raw);
+  if (text.trim() === '' && fallback !== undefined) return fallback.trim();
+  return text;
+}
+
+/** `{{column}}` substitution for HTML bodies, escaped so a name cannot inject markup. */
+export const render = (tpl, rec) => String(tpl).replace(MERGE_RE, (_, key, fallback) =>
+  escapeHtml(resolveMergeValue(rec, key, fallback)));
 
 /**
  * `{{column}}` substitution for the subject line.
@@ -180,17 +192,190 @@ export const render = (tpl, rec) => String(tpl).replace(/\{\{\s*([\w.-]+)\s*\}\}
  * `Shah &amp; Sons` and `O&#39;Brien` to every recipient. Newlines are
  * flattened because a line break in a header is an injection primitive.
  */
-export const renderSubject = (tpl, rec) => String(tpl).replace(/\{\{\s*([\w.-]+)\s*\}\}/g, (_, key) => {
-  const k = key.toLowerCase();
-  if (k === 'name') return String(rec._name ?? '');
-  if (k === 'company') return String(rec._company ?? '');
-  if (k === 'email') return String(rec._email ?? '');
-  return String(rec[k] ?? '');
-}).replace(/[\r\n]+/g, ' ').trim();
+export const renderSubject = (tpl, rec) => String(tpl)
+  .replace(MERGE_RE, (_, key, fallback) => resolveMergeValue(rec, key, fallback))
+  .replace(/[\r\n]+/g, ' ')
+  .trim();
 
 /** Every `{{column}}` the template actually uses, in first-seen order. */
 export function templateVariables(tpl) {
-  return [...new Set([...String(tpl).matchAll(/\{\{\s*([\w.-]+)\s*\}\}/g)].map((m) => m[1]))];
+  return [...new Set([...String(tpl).matchAll(MERGE_RE)].map((m) => m[1]))];
+}
+
+const ENTITY_MAP = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  '#39': "'",
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  mdash: '—',
+  ndash: '–',
+  rarr: '→',
+  middot: '·',
+  bull: '•',
+  copy: '©',
+};
+
+function decodeEntities(text) {
+  return text.replace(/&([a-z0-9#]+);/gi, (match, name) => {
+    const low = name.toLowerCase();
+    if (ENTITY_MAP[low] !== undefined) return ENTITY_MAP[low];
+    if (low.startsWith('#x')) {
+      const code = Number.parseInt(low.slice(2), 16);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : match;
+    }
+    if (low.startsWith('#')) {
+      const code = Number.parseInt(low.slice(1), 10);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : match;
+    }
+    return match;
+  });
+}
+
+/** Generates a readable plain-text alternative from an HTML email body. */
+export function htmlToText(html) {
+  let s = String(html || '');
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
+  s = s.replace(/<(head|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  s = s.replace(/<([a-z0-9]+)\b[^>]*style\s*=\s*["'][^"']*display\s*:\s*none[^"']*["'][^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  s = s.replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+    const cleanLabel = decodeEntities(label.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    const url = href.trim();
+    if (!/^https?:\/\//i.test(url)) return cleanLabel;
+    if (!cleanLabel || cleanLabel === url) return url;
+    return `${cleanLabel} (${url})`;
+  });
+  s = s.replace(/<li\b[^>]*>/gi, '\n- ');
+  s = s.replace(/<\/(?:td|th)>/gi, ' ');
+  s = s.replace(/<br\s*\/?>|<\/(?:p|div|tr|h[1-6]|li|section|table)>/gi, '\n');
+  s = s.replace(/<[^>]+>/g, '');
+  s = decodeEntities(s);
+  return s
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Selects the next unsent, unsuppressed batch up to `limit`, so daily caps
+ * advance across resumes instead of re-checking already-sent rows at the top.
+ */
+export function selectCampaignBatch(
+  recipients,
+  { alreadySent = new Set(), suppressed = new Set(), limit = Infinity } = {},
+) {
+  let alreadySentCount = 0;
+  let suppressedCount = 0;
+  const unsent = [];
+
+  for (const rec of recipients) {
+    const key = String(rec._email || '').toLowerCase();
+    if (alreadySent.has(key)) {
+      alreadySentCount++;
+    } else if (suppressed.has(key)) {
+      suppressedCount++;
+    } else {
+      unsent.push(rec);
+    }
+  }
+
+  const maxSend = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity;
+  const batch = Number.isFinite(maxSend) ? unsent.slice(0, maxSend) : unsent;
+  const truncated = Math.max(0, unsent.length - batch.length);
+
+  return {
+    batch,
+    unsentTotal: unsent.length,
+    alreadySentCount,
+    suppressedCount,
+    truncated,
+  };
+}
+
+const GMAIL_CLIP_BYTES = 102 * 1024;
+const PLACEHOLDER_HREF_RE = /^(?:#|#preview-only-unsubscribe|\/unsubscribe_from_list)$/i;
+
+/** True when template or subject references {{unsubscribe_url}} without a fallback. */
+export function templateNeedsUnsubscribeUrl(templateHtml, subjectTemplate = '') {
+  const combined = `${subjectTemplate}\n${templateHtml}`;
+  for (const m of combined.matchAll(MERGE_RE)) {
+    if (m[1].toLowerCase() === 'unsubscribe_url' && m[2] === undefined) return true;
+  }
+  return false;
+}
+
+/** Preflight diagnostics for template assets, links, size and recipient merge coverage. */
+export function inspectTemplate({
+  templateHtml,
+  subjectTemplate = '',
+  assetsDir = null,
+  recipients = [],
+  hasUnsubscribeLink = false,
+}) {
+  const combined = `${subjectTemplate}\n${templateHtml}`;
+  const variables = templateVariables(combined);
+
+  const withoutFallback = new Set();
+  for (const m of combined.matchAll(MERGE_RE)) {
+    if (m[2] === undefined) withoutFallback.add(m[1]);
+  }
+
+  const blankVariables = [];
+  if (recipients.length) {
+    for (const name of variables) {
+      if (!withoutFallback.has(name)) continue;
+      const low = name.toLowerCase();
+      if (low === 'email' || low === 'unsubscribe_url') continue;
+      let missingCount = 0;
+      for (const rec of recipients) {
+        if (resolveMergeValue(rec, name).trim() === '') missingCount++;
+      }
+      if (missingCount > 0) blankVariables.push({ name, missingCount });
+    }
+  }
+
+  const files = assetFiles(assetsDir);
+  const cids = [...new Set([...String(templateHtml).matchAll(/cid:([^"'\s>)]+)/g)].map((m) => m[1]))];
+  const missingAssets = [];
+  let assetsBytes = 0;
+  for (const cid of cids) {
+    const file = files.find((name) => name.replace(/\.[^.]+$/, '') === cid);
+    if (!file) {
+      missingAssets.push(cid);
+    } else if (assetsDir) {
+      try { assetsBytes += statSync(join(assetsDir, file)).size; } catch { /* ignore */ }
+    }
+  }
+
+  const placeholderLinks = [];
+  const seenLinks = new Set();
+  for (const m of String(templateHtml).matchAll(/<a\b[^>]*href\s*=\s*["']([^"']*)["']/gi)) {
+    const href = m[1].trim();
+    if (PLACEHOLDER_HREF_RE.test(href) && !seenLinks.has(href)) {
+      seenLinks.add(href);
+      placeholderLinks.push(href);
+    }
+  }
+
+  const htmlBytes = Buffer.byteLength(String(templateHtml || ''), 'utf8');
+  return {
+    variables,
+    missingAssets,
+    htmlBytes,
+    assetsBytes,
+    gmailClipRisk: htmlBytes > GMAIL_CLIP_BYTES,
+    placeholderLinks,
+    blankVariables,
+    missingUnsubscribeConfig: templateNeedsUnsubscribeUrl(templateHtml, subjectTemplate) && !hasUnsubscribeLink,
+  };
 }
 
 // ── Inline images ────────────────────────────────────────────────────
@@ -243,14 +428,26 @@ export function inlineForPreview(html, dir) {
   });
 }
 
-// ── Send log (resumability) ──────────────────────────────────────────
+// ── Send log (resumability) & suppressions ───────────────────────────
+const logCache = new Map();
+
 export function readLog(logPath) {
   if (!existsSync(logPath)) return [];
+  let st;
+  try {
+    st = statSync(logPath);
+  } catch {
+    return [];
+  }
+  const hit = logCache.get(logPath);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.entries;
+
   const entries = [];
   for (const line of readFileSync(logPath, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try { entries.push(JSON.parse(line)); } catch { /* ignore malformed line */ }
   }
+  logCache.set(logPath, { mtimeMs: st.mtimeMs, size: st.size, entries });
   return entries;
 }
 
@@ -273,18 +470,191 @@ export function campaignSummaries(entries) {
   const byId = new Map();
   for (const entry of entries) {
     const id = entry.campaign || '(untagged)';
-    if (!byId.has(id)) byId.set(id, { id, sent: 0, skipped: 0, failed: 0, last: null });
+    if (!byId.has(id)) byId.set(id, { id, sent: 0, skipped: 0, failed: 0, last: null, lastError: null });
     const c = byId.get(id);
     if (entry.status === 'sent') c.sent++;
     else if (entry.status === 'skipped') c.skipped++;
-    else if (entry.status === 'failed') c.failed++;
+    else if (entry.status === 'failed') {
+      c.failed++;
+      if (entry.error) c.lastError = entry.error;
+    }
     if (!c.last || String(entry.at) > String(c.last)) c.last = entry.at;
   }
   return [...byId.values()].sort((a, b) => String(b.last).localeCompare(String(a.last)));
 }
 
-export const appendLog = (logPath, entry) =>
+/**
+ * Computes deduplicated sent, latest-failed, and remaining-unsent recipient lists
+ * for a campaign so retries that later succeed do not linger as failed and
+ * suppressed addresses stay excluded from unsent follow-up lists.
+ */
+export function campaignDeliveryLists(entries, allRecipients = [], campaignId = '', suppressed = new Set()) {
+  const target = String(campaignId || '').trim();
+  const metaByEmail = new Map();
+  for (const rec of allRecipients) {
+    const key = String(rec._email || '').toLowerCase();
+    if (key && !metaByEmail.has(key)) metaByEmail.set(key, rec);
+  }
+
+  const latest = new Map();
+  for (const entry of entries) {
+    if (entry.status !== 'sent' && entry.status !== 'failed') continue;
+    const entryCampaign = entry.campaign || '(untagged)';
+    if (target) {
+      if (target === '(untagged)') {
+        if (entry.campaign) continue;
+      } else if (entryCampaign !== target) {
+        continue;
+      }
+    }
+    const key = String(entry.email || '').toLowerCase();
+    if (!key) continue;
+    const prev = latest.get(key);
+    if (!prev || String(entry.at || '') >= String(prev.at || '')) {
+      latest.set(key, entry);
+    }
+  }
+
+  const sent = [];
+  const failed = [];
+  const sentSet = new Set();
+
+  for (const [key, entry] of latest) {
+    const meta = metaByEmail.get(key);
+    const row = {
+      email: meta?._email || entry.email,
+      name: meta?._name || '',
+      company: meta?._company || '',
+      error: entry.error || '',
+      at: entry.at || '',
+    };
+    if (entry.status === 'sent') {
+      sentSet.add(key);
+      sent.push(row);
+    } else {
+      failed.push(row);
+    }
+  }
+
+  const unsent = allRecipients.filter((rec) => {
+    const key = String(rec._email || '').toLowerCase();
+    return !sentSet.has(key) && !suppressed.has(key);
+  });
+  return { sent, failed, unsent };
+}
+
+/** Formats arbitrary rows and column specs as RFC-4180 CSV with formula neutralization. */
+export function formatReportCsv(rows, columns) {
+  const cell = (value) => {
+    let text = String(value ?? '');
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const header = columns.map((c) => cell(c.label)).join(',');
+  const lines = rows.map((row) => columns.map((c) => cell(row[c.key])).join(','));
+  return `${[header, ...lines].join('\n')}\n`;
+}
+
+export const appendLog = (logPath, entry) => {
+  logCache.delete(logPath);
   appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
+};
+
+function writeAtomic(filePath, content) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const staging = `${filePath}.tmp`;
+  try {
+    writeFileSync(staging, content, 'utf8');
+    renameSync(staging, filePath);
+  } catch (err) {
+    rmSync(staging, { force: true });
+    throw err;
+  }
+}
+
+const suppressionsCache = new Map();
+
+export function readSuppressions(supPath) {
+  if (!supPath || !existsSync(supPath)) return [];
+  let st;
+  try {
+    st = statSync(supPath);
+  } catch {
+    return [];
+  }
+  const hit = suppressionsCache.get(supPath);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.entries;
+
+  const byEmail = new Map();
+  for (const line of readFileSync(supPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      const email = String(entry.email || '').trim();
+      if (!emailRe.test(email)) continue;
+      byEmail.set(email.toLowerCase(), {
+        email,
+        reason: String(entry.reason || 'manual'),
+        note: String(entry.note || ''),
+        at: entry.at || new Date(0).toISOString(),
+      });
+    } catch { /* ignore malformed line */ }
+  }
+  const entries = [...byEmail.values()].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  suppressionsCache.set(supPath, { mtimeMs: st.mtimeMs, size: st.size, entries });
+  return entries;
+}
+
+export function suppressedAddresses(entries) {
+  return new Set((entries || []).map((e) => String(e.email || '').toLowerCase()).filter(Boolean));
+}
+
+export function saveSuppressions(supPath, entries) {
+  suppressionsCache.delete(supPath);
+  const lines = entries.map((e) => JSON.stringify(e)).join('\n');
+  writeAtomic(supPath, lines ? `${lines}\n` : '');
+}
+
+export function addSuppressions(supPath, input, { reason = 'manual', note = '' } = {}) {
+  const existing = readSuppressions(supPath);
+  const byEmail = new Map(existing.map((e) => [e.email.toLowerCase(), e]));
+
+  const candidates = Array.isArray(input)
+    ? input.map((v) => String(v || '').trim()).filter(Boolean)
+    : String(input || '').split(/[\r\n,;]+/).map((v) => v.trim()).filter(Boolean);
+
+  let added = 0;
+  let updated = 0;
+  let invalid = 0;
+  const now = new Date().toISOString();
+
+  for (const raw of candidates) {
+    if (raw.startsWith('#')) continue;
+    const angled = raw.match(/<([^>]+)>\s*$/);
+    const email = (angled ? angled[1] : raw).trim();
+    if (!emailRe.test(email)) {
+      invalid++;
+      continue;
+    }
+    const key = email.toLowerCase();
+    if (byEmail.has(key)) updated++;
+    else added++;
+    byEmail.set(key, { email, reason: String(reason || 'manual'), note: String(note || ''), at: now });
+  }
+
+  const entries = [...byEmail.values()].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  saveSuppressions(supPath, entries);
+  return { added, updated, invalid, total: entries.length, entries };
+}
+
+export function removeSuppression(supPath, email) {
+  const target = String(email || '').trim().toLowerCase();
+  const existing = readSuppressions(supPath);
+  const next = existing.filter((e) => e.email.toLowerCase() !== target);
+  if (next.length === existing.length) return { removed: false, total: existing.length };
+  saveSuppressions(supPath, next);
+  return { removed: true, total: next.length };
+}
 
 // ── SMTP ─────────────────────────────────────────────────────────────
 export function createMailer(cfg = resolveSmtpConfig()) {
@@ -311,37 +681,51 @@ export function createMailer(cfg = resolveSmtpConfig()) {
     return transport;
   }
 
+  function close() {
+    try { transport?.close?.(); } catch { /* already gone */ }
+    transport = null;
+  }
+
   async function verify() {
     try {
       await getTransport().verify();
       return { ok: true };
     } catch (err) {
-      transport = null;
+      close();
       return { ok: false, error: err.message };
     }
   }
 
-  async function send({ to, subject, html, assetsDir }) {
+  async function send({ to, subject, html, text, assetsDir, replyTo, unsubscribeMailto, unsubscribeUrl, headers }) {
     const attachments = attachmentsFor(html, assetsDir);
+    const mailHeaders = { ...(headers || {}) };
+    const unsubLinks = [];
+    if (unsubscribeUrl) unsubLinks.push(`<${unsubscribeUrl}>`);
+    if (unsubscribeMailto) unsubLinks.push(`<mailto:${unsubscribeMailto}?subject=Unsubscribe>`);
+    if (unsubLinks.length) {
+      mailHeaders['List-Unsubscribe'] = unsubLinks.join(', ');
+      if (unsubscribeUrl) mailHeaders['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
+    }
+
+    const effectiveReplyTo = replyTo || cfg.replyTo || undefined;
+
     try {
       const info = await getTransport().sendMail({
         from: cfg.from,
+        ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
         to,
         subject,
         html,
+        text: text ?? htmlToText(html),
         attachments,
+        ...(Object.keys(mailHeaders).length ? { headers: mailHeaders } : {}),
       });
       return { success: true, messageId: info.messageId, inline: attachments.length };
     } catch (err) {
       // Fresh socket on the next attempt — pooled connections can go stale.
-      transport = null;
+      close();
       return { success: false, error: err.message };
     }
-  }
-
-  function close() {
-    try { transport?.close?.(); } catch { /* already gone */ }
-    transport = null;
   }
 
   return { cfg, getTransport, verify, send, close };
@@ -364,6 +748,75 @@ export const isFatal = (err) =>
  *   { type: 'fatal', email, error }
  *   { type: 'done', summary }
  */
+export function signUnsubscribeToken({ email, campaign = '' }, secret) {
+  const payload = Buffer.from(JSON.stringify({
+    e: String(email || '').trim().toLowerCase(),
+    c: String(campaign || ''),
+  }), 'utf8').toString('base64url');
+  const sig = createHmac('sha256', String(secret)).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyUnsubscribeToken(token, secret) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1] || !secret) return null;
+  const [payload, sig] = parts;
+  const expected = createHmac('sha256', String(secret)).update(payload).digest('base64url');
+  const actualBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expected);
+  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const email = String(data?.e || '').trim().toLowerCase();
+    if (!emailRe.test(email)) return null;
+    return { email, campaign: String(data?.c || '') };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveUnsubscribeUrl({ email, campaign = '', publicUrl = '', secret = '', mailto = '' }) {
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '');
+  if (base && secret) {
+    return `${base}/unsubscribe?token=${encodeURIComponent(signUnsubscribeToken({ email, campaign }, secret))}`;
+  }
+  if (mailto) {
+    return `mailto:${String(mailto).trim()}?subject=Unsubscribe`;
+  }
+  return '';
+}
+
+export function loadOrCreateUnsubSecret(explicit, secretPath) {
+  if (explicit) return explicit;
+  if (secretPath && existsSync(secretPath)) {
+    const saved = readFileSync(secretPath, 'utf8').trim();
+    if (saved) return saved;
+  }
+  const generated = randomBytes(32).toString('hex');
+  if (secretPath) {
+    mkdirSync(dirname(secretPath), { recursive: true });
+    writeFileSync(secretPath, `${generated}\n`, { mode: 0o600 });
+  }
+  return generated;
+}
+
+/**
+ * Appends a job event with a strictly monotonic `seq` while keeping the replay
+ * buffer bounded, so campaigns exceeding `maxBuffer` events keep streaming.
+ */
+export function recordJobEvent(job, event, maxBuffer = 20000) {
+  const seq = (job.nextSeq = (job.nextSeq || 0) + 1);
+  const record = { ...event, seq };
+  if (job.events.length >= maxBuffer) {
+    if (job.events.length > 1 && job.events[0]?.type === 'start') job.events.splice(1, 1);
+    else job.events.shift();
+  }
+  job.events.push(record);
+  return record;
+}
+
 export async function runCampaign({
   recipients,
   templateHtml,
@@ -371,13 +824,27 @@ export async function runCampaign({
   assetsDir,
   campaignId = '',
   alreadySent = new Set(),
+  suppressed = new Set(),
+  suppressionsPath = '',
+  logSkips = true,
   delayMs = 4000,
+  jitterRatio = 0,
+  replyTo = '',
+  unsubscribeMailto = '',
+  unsubscribeUrl = '',
+  publicUrl = '',
+  unsubscribeSecret = '',
   mailer,
   logPath,
   onEvent = () => {},
   shouldStop = () => false,
   retryDelay = 5000,
 }) {
+  const hasUnsubConfig = Boolean((publicUrl && unsubscribeSecret) || unsubscribeMailto || unsubscribeUrl);
+  if (templateNeedsUnsubscribeUrl(templateHtml, subjectTemplate) && !hasUnsubConfig) {
+    throw new Error('Template uses {{unsubscribe_url}}, but neither MAILROOM_PUBLIC_URL nor MAILROOM_UNSUBSCRIBE_MAILTO is configured');
+  }
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // Waiting in small slices keeps "stop" responsive during the gap between
@@ -390,6 +857,14 @@ export async function runCampaign({
       await sleep(slice);
       left -= slice;
     }
+  };
+
+  const nextGap = () => {
+    if (!delayMs) return 0;
+    if (!jitterRatio || delayMs < 1000) return delayMs;
+    const spread = Math.round(delayMs * jitterRatio);
+    const offset = Math.round((Math.random() * 2 - 1) * spread);
+    return Math.max(250, delayMs + offset);
   };
 
   const total = recipients.length;
@@ -407,20 +882,44 @@ export async function runCampaign({
 
     const rec = recipients[i];
     const addr = rec._email;
+    const key = addr.toLowerCase();
 
-    if (alreadySent.has(addr.toLowerCase())) {
+    const liveSuppressed = suppressionsPath
+      ? suppressedAddresses(readSuppressions(suppressionsPath))
+      : null;
+    const isSuppressed = suppressed.has(key) || Boolean(liveSuppressed?.has(key));
+
+    if (alreadySent.has(key) || isSuppressed) {
+      const reason = isSuppressed ? 'suppressed' : 'already sent';
       skipped++;
-      if (logPath) appendLog(logPath, { email: addr, status: 'skipped', at: new Date().toISOString(), campaign: campaignId || null });
-      onEvent({ type: 'progress', index: i + 1, total, status: 'skip', email: addr });
+      if (logPath && logSkips) {
+        appendLog(logPath, { email: addr, status: 'skipped', reason, at: new Date().toISOString(), campaign: campaignId || null });
+      }
+      onEvent({ type: 'progress', index: i + 1, total, status: 'skip', email: addr, reason });
       continue;
     }
 
-    const subject = renderSubject(subjectTemplate, rec);
-    const html = render(templateHtml, rec);
+    const recipientPublicUnsubUrl = publicUrl && unsubscribeSecret
+      ? resolveUnsubscribeUrl({ email: addr, campaign: campaignId, publicUrl, secret: unsubscribeSecret })
+      : unsubscribeUrl;
+    const mergedUnsubUrl = recipientPublicUnsubUrl
+      || (unsubscribeMailto ? `mailto:${unsubscribeMailto}?subject=Unsubscribe` : '');
+    const renderRec = mergedUnsubUrl ? { ...rec, _unsubscribe_url: mergedUnsubUrl } : rec;
+
+    const subject = renderSubject(subjectTemplate, renderRec);
+    const html = render(templateHtml, renderRec);
 
     let result;
     for (let attempt = 1; attempt <= 3; attempt++) {
-      result = await mailer.send({ to: addr, subject, html, assetsDir });
+      result = await mailer.send({
+        to: addr,
+        subject,
+        html,
+        assetsDir,
+        replyTo,
+        unsubscribeMailto,
+        unsubscribeUrl: recipientPublicUnsubUrl,
+      });
       if (result.success) break;
       if (isFatal(result.error)) {
         if (logPath) appendLog(logPath, { email: addr, status: 'failed', error: result.error, at: new Date().toISOString(), campaign: campaignId || null });
@@ -463,7 +962,7 @@ export async function runCampaign({
       }
     }
 
-    if (i < total - 1 && delayMs) await pause(delayMs);
+    if (i < total - 1 && delayMs) await pause(nextGap());
   }
 
   const summary = { sent, failed, skipped, failures, stopped, total, logPath: logPath || null };

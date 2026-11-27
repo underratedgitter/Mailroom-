@@ -215,3 +215,111 @@ test('the scheduler rejects a time in the past and a missing subject', async (t)
   const missing = await post(base, `/api/schedule/${randomUUID()}/cancel`, {});
   assert.equal(missing.status, 404);
 });
+
+test('a scheduled campaign preserves custom CSV columns and does not clobber concurrently added schedules', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const customCsv = `data/custom-sched-${process.pid}.csv`;
+  const customCsvPath = join(process.cwd(), customCsv);
+  writeFileSync(customCsvPath, 'email,name,city\none@example.com,One,Bharuch\ntwo@example.com,Two,Surat\n');
+  t.after(() => rmSync(customCsvPath, { force: true }));
+
+  const firstAt = new Date(Date.now() + 1200).toISOString();
+  const first = await post(base, '/api/schedule', {
+    csv: customCsv,
+    html: TEMPLATE,
+    subject: 'Welcome {{name}} from {{city}}',
+    campaign: 'custom-cols',
+    delay: 600,
+    at: firstAt,
+  });
+  assert.equal(first.status, 201);
+
+  // Wait until first schedule is actively sending, then schedule a second one concurrently.
+  await waitForStatus(base, first.data.entry.id, ['sending', 'sent']);
+  const second = await post(base, '/api/schedule', scheduleBody({
+    at: new Date(Date.now() + 60_000).toISOString(),
+    campaign: 'concurrent-add',
+  }));
+  assert.equal(second.status, 201);
+
+  const done = await waitForStatus(base, first.data.entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'sent');
+  assert.match(sink.messages[0].data, /Subject: Welcome One from Bharuch/);
+
+  // The second schedule created while the first was in-flight must still exist!
+  const list = await get(base, '/api/schedule');
+  assert.ok(list.data.entries.some((e) => e.id === second.data.entry.id && e.status === 'pending'));
+});
+
+test('a missed schedule can be rescheduled to a new future time', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-resched-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const entry = {
+    id: randomUUID(),
+    at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    campaign: 'resched-test',
+    subject: 'Rescheduled',
+    template: TEMPLATE,
+    delay: 0,
+    recipients: [{ email: 'a@example.com', name: 'A', company: '' }],
+    status: 'pending',
+    error: null,
+    result: null,
+  };
+  writeFileSync(join(dir, 'schedule.json'), JSON.stringify([entry]));
+
+  const server = await startServer({ dir, env: FAST });
+  t.after(() => server.stop({ keepData: true }));
+
+  await waitForStatus(server.base, entry.id, ['missed']);
+
+  const bad = await post(server.base, `/api/schedule/${entry.id}/reschedule`, {
+    at: new Date(Date.now() - 5000).toISOString(),
+  });
+  assert.equal(bad.status, 400);
+
+  const nextAt = new Date(Date.now() + 60_000).toISOString();
+  const ok = await post(server.base, `/api/schedule/${entry.id}/reschedule`, { at: nextAt });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.entry.status, 'pending');
+  assert.equal(ok.data.entry.error, null);
+  assert.equal(ok.data.entry.at, nextAt);
+});
+
+test('a cancelled scheduled job is marked failed rather than sent so remaining recipients can be retried', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const at = new Date(Date.now() + 1200).toISOString();
+  const created = await post(base, '/api/schedule', scheduleBody({ at, delay: 4000, campaign: 'sched-cancel' }));
+  assert.equal(created.status, 201);
+
+  await waitForStatus(base, created.data.entry.id, ['sending']);
+  await wait(250);
+
+  const active = await get(base, '/api/jobs/active');
+  assert.ok(active.data.jobId);
+  await post(base, `/api/jobs/${active.data.jobId}/cancel`, {});
+
+  const stopped = await waitForStatus(base, created.data.entry.id, ['failed', 'sent']);
+  assert.equal(stopped.status, 'failed');
+  assert.match(stopped.error || '', /stopped|cancelled/i);
+});

@@ -16,6 +16,7 @@ export function resolveSmtpConfig(env = process.env) {
   const isLocal = host === 'localhost' || host === '127.0.0.1';
   const requireTLS = !secure && !isLocal;
   const from = env.EMAIL_FROM || env.SMTP_FROM || user;
+  const replyTo = (env.SMTP_REPLY_TO || '').trim();
 
   return {
     host,
@@ -25,6 +26,7 @@ export function resolveSmtpConfig(env = process.env) {
     user,
     pass,
     from,
+    replyTo,
     isLocal,
     configured: Boolean((user && pass) || isLocal),
   };

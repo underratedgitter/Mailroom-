@@ -24,7 +24,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE'];
+const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE', 'SMTP_REPLY_TO'];
 
 /** Minimal dotenv parser: comments, `export `, quoted values. */
 export function parseEnv(text) {
@@ -112,13 +112,15 @@ export function saveConfig(values, path = resolveConfigPath()) {
 }
 
 /** The SMTP keys the setup screen owns, in the order they are written. */
-export function smtpFileValues({ host, port, user, pass, from }) {
+export function smtpFileValues({ host, port, secure, user, pass, from, replyTo }) {
   const values = {
     SMTP_HOST: host,
     SMTP_PORT: String(port),
     SMTP_USER: user,
     EMAIL_FROM: from,
   };
+  if (secure !== undefined) values.SMTP_SECURE = String(Boolean(secure));
+  if (replyTo !== undefined) values.SMTP_REPLY_TO = String(replyTo).trim();
   // A blank password means "keep the one already saved".
   if (pass) values.SMTP_PASS = pass;
   return values;

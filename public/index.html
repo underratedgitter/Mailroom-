@@ -31,6 +31,10 @@
   </dl>
 
   <div class="waybill__stamp">
+    <button id="reportsBtn" class="btn btn--quiet btn--topbar" type="button">Reports</button>
+    <button id="suppressionsBtn" class="btn btn--quiet btn--topbar" type="button">
+      Suppressions <span class="badge badge--muted" id="suppressionsCount" hidden>0</span>
+    </button>
     <button id="queueBtn" class="btn btn--quiet btn--topbar" type="button">
       Scheduled <span class="badge" id="queueCount" hidden>0</span>
     </button>
@@ -51,12 +55,15 @@
     </div>
 
     <div class="field">
-      <label for="template">Template</label>
+      <div class="field__head">
+        <label for="template">Template</label>
+        <button type="button" class="btn-link" id="manageTemplatesBtn">Manage templates</button>
+      </div>
       <select id="template"></select>
       <p class="hint" id="templateHint"></p>
     </div>
 
-    <div class="field">
+    <div class="field" id="recipientsField">
       <div class="field__head">
         <label for="csv">Recipients</label>
         <div class="seg" role="group" aria-label="Where the recipients come from">
@@ -65,10 +72,18 @@
         </div>
       </div>
       <select id="csv"></select>
+      <div class="csv__bar" id="csvBar">
+        <button type="button" class="btn btn--quiet" id="uploadCsvBtn">Upload .csv</button>
+        <button type="button" class="btn btn--quiet btn--danger-text" id="deleteCsvBtn">Delete list</button>
+        <input id="csvFileInput" type="file" accept=".csv,text/csv" hidden>
+      </div>
       <div class="roster" id="roster" hidden>
         <div class="roster__head">
           <span id="rosterCount">0 addresses</span>
-          <span class="roster__note">Click one to preview it</span>
+          <span class="roster__note" id="rosterNote">Click one to preview it</span>
+        </div>
+        <div class="roster__search">
+          <input id="rosterFilter" type="search" placeholder="Filter addresses, names, companies…" aria-label="Filter recipients">
         </div>
         <ul class="roster__list" id="rosterList"></ul>
       </div>
@@ -93,11 +108,12 @@
       <div class="field">
         <label for="campaign">Campaign</label>
         <input id="campaign" type="text" spellcheck="false" placeholder="e.g. connect-nov-2026">
-        <p class="hint">Makes a re-run skip addresses already sent in it.</p>
+        <p class="hint">Resumes skip addresses already sent in it.</p>
       </div>
       <div class="field field--narrow">
-        <label for="limit">Limit</label>
+        <label for="limit">Max / run</label>
         <input id="limit" type="number" min="1" step="1" placeholder="all">
+        <p class="hint">Unsent messages per run.</p>
       </div>
     </div>
 
@@ -110,7 +126,7 @@
       <div class="field">
         <label for="testTo">Test address</label>
         <input id="testTo" type="email" spellcheck="false" placeholder="you@yourdomain.com">
-        <p class="hint">Gets the first recipient's data.</p>
+        <p class="hint">Gets the previewed recipient's data.</p>
       </div>
     </div>
 
@@ -128,17 +144,30 @@
     <div class="proof">
       <div class="proof__bar">
         <div class="proof__who">
-          <span id="proofTo">No recipient</span>
+          <div class="proof__to-line">
+            <span id="proofTo">No recipient</span>
+            <span class="proof__flag" id="proofFlag" hidden></span>
+          </div>
+          <span id="proofEnvelope" class="proof__envelope"></span>
           <span id="proofSubject" class="proof__subject"></span>
         </div>
-        <div class="proof__page">
-          <button id="prevBtn" class="btn btn--icon" type="button" aria-label="Previous recipient">‹</button>
-          <span id="proofIndex">0 / 0</span>
-          <button id="nextBtn" class="btn btn--icon" type="button" aria-label="Next recipient">›</button>
+        <div class="proof__controls">
+          <div class="seg" role="group" aria-label="Preview mode">
+            <button type="button" class="seg__btn is-on" id="viewDesktop">Desktop</button>
+            <button type="button" class="seg__btn" id="viewMobile">Mobile</button>
+            <button type="button" class="seg__btn" id="viewText">Text</button>
+          </div>
+          <div class="proof__page">
+            <button id="prevBtn" class="btn btn--icon" type="button" aria-label="Previous recipient">‹</button>
+            <span id="proofIndex">0 / 0</span>
+            <button id="nextBtn" class="btn btn--icon" type="button" aria-label="Next recipient">›</button>
+          </div>
         </div>
       </div>
+      <ul class="proof__alerts" id="proofAlerts" hidden></ul>
       <div class="proof__frame">
         <iframe id="preview" sandbox="" title="Message preview"></iframe>
+        <pre class="proof__text" id="previewText" hidden></pre>
         <div class="proof__empty" id="proofEmpty">Pick a template and recipients, then refresh the preview.</div>
       </div>
       <div class="proof__foot">
@@ -151,8 +180,10 @@
       <div class="run__head">
         <h2>Dispatch</h2>
         <div class="run__counts" id="runCounts"></div>
+        <span class="run__eta" id="runEta"></span>
         <button id="cancelBtn" class="btn btn--quiet" type="button" hidden>Stop after this one</button>
       </div>
+      <div class="run__bar" id="runBar" hidden><div class="run__fill" id="runFill"></div></div>
       <ol class="ledger" id="ledger" aria-live="polite">
         <li class="ledger__idle">Nothing sent from here yet.</li>
       </ol>
@@ -186,7 +217,22 @@
       address and lands in your sent folder.
     </p>
 
-    <div class="settings__grid">
+    <div class="field">
+      <label for="setProvider">Email provider preset</label>
+      <select id="setProvider">
+        <option value="gmail">Gmail / Google Workspace</option>
+        <option value="fastmail">Fastmail</option>
+        <option value="outlook">Microsoft 365 / Outlook</option>
+        <option value="postmark">Postmark SMTP</option>
+        <option value="resend">Resend SMTP</option>
+        <option value="ses">Amazon SES (us-east-1)</option>
+        <option value="local">Local relay (localhost / Mailpit / Postfix)</option>
+        <option value="custom">Custom SMTP server</option>
+      </select>
+      <p class="hint" id="setProviderHint"></p>
+    </div>
+
+    <div class="settings__grid settings__grid--3">
       <div class="field">
         <label for="setHost">SMTP host</label>
         <input id="setHost" type="text" spellcheck="false" placeholder="smtp.gmail.com">
@@ -195,12 +241,20 @@
         <label for="setPort">Port</label>
         <input id="setPort" type="number" inputmode="numeric" placeholder="465">
       </div>
+      <div class="field">
+        <label for="setSecure">TLS mode</label>
+        <select id="setSecure">
+          <option value="auto">Auto (465 TLS / 587 STARTTLS)</option>
+          <option value="true">Implicit TLS</option>
+          <option value="false">STARTTLS / Plain local</option>
+        </select>
+      </div>
     </div>
 
     <div class="field">
       <label for="setUser">Mailbox address</label>
       <input id="setUser" type="email" spellcheck="false" placeholder="you@yourdomain.com">
-      <p class="hint" id="setUserHint">The account Mailroom signs in as.</p>
+      <p class="hint" id="setUserHint">The account Mailroom signs in as (optional for localhost relay).</p>
     </div>
 
     <div class="field">
@@ -209,10 +263,17 @@
       <p class="hint" id="setPassHint">Gmail needs an App Password, not your login password.</p>
     </div>
 
-    <div class="field">
-      <label for="setFrom">From line</label>
-      <input id="setFrom" type="text" spellcheck="false" placeholder="Your Name &lt;you@yourdomain.com&gt;">
-      <p class="hint">What recipients see. Defaults to the mailbox address.</p>
+    <div class="settings__grid settings__grid--2">
+      <div class="field">
+        <label for="setFrom">From line</label>
+        <input id="setFrom" type="text" spellcheck="false" placeholder="Your Name &lt;you@yourdomain.com&gt;">
+        <p class="hint">Defaults to the mailbox address.</p>
+      </div>
+      <div class="field">
+        <label for="setReplyTo">Reply-To (optional)</label>
+        <input id="setReplyTo" type="email" spellcheck="false" placeholder="replies@yourdomain.com">
+        <p class="hint">Where recipient replies should go.</p>
+      </div>
     </div>
 
     <p class="settings__status" id="settingsStatus" role="status" aria-live="polite"></p>
@@ -234,6 +295,11 @@
     <div class="field">
       <label for="scheduleAt">Send at</label>
       <input id="scheduleAt" type="datetime-local">
+      <div class="tokens" id="schedulePresets">
+        <button type="button" class="token" data-preset="1h">+1 hour</button>
+        <button type="button" class="token" data-preset="tomorrow9">Tomorrow 9:00</button>
+        <button type="button" class="token" data-preset="mon9">Next Mon 9:00</button>
+      </div>
       <p class="hint" id="scheduleZone"></p>
     </div>
     <p class="settings__status" id="scheduleStatus" role="status" aria-live="polite"></p>
@@ -254,6 +320,79 @@
     <p class="queue__empty" id="queueEmpty" hidden>Nothing scheduled yet. Use <strong>Schedule…</strong> beside Send.</p>
     <div class="modal__actions">
       <button class="btn" id="queueClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Campaign reports & CSV exports ────────────────────────────── -->
+<div class="modal" id="reportsModal" hidden>
+  <div class="modal__card modal__card--wide" role="dialog" aria-modal="true" aria-labelledby="reportsTitle">
+    <h2 id="reportsTitle">Campaign reports &amp; exports</h2>
+    <p class="settings__lead" id="reportsLead">Download sent, failed, or remaining-unsent CSVs from your send log, or select a campaign to resume.</p>
+    <ul class="queue" id="reportsList"></ul>
+    <p class="queue__empty" id="reportsEmpty" hidden>No campaigns logged yet.</p>
+    <div class="modal__actions">
+      <button class="btn" id="reportsClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Suppressions (unsubscribed / bounced) ─────────────────────── -->
+<div class="modal" id="suppressionsModal" hidden>
+  <div class="modal__card modal__card--wide" role="dialog" aria-modal="true" aria-labelledby="suppressionsTitle">
+    <h2 id="suppressionsTitle">Suppression list</h2>
+    <p class="settings__lead">Addresses here are skipped automatically across previews, schedules, and sends.</p>
+    <div class="sup__form">
+      <textarea id="supAddBox" rows="3" spellcheck="false" placeholder="Paste addresses to suppress (one per line, or comma-separated)"></textarea>
+      <div class="sup__bar">
+        <select id="supReason" aria-label="Suppression reason">
+          <option value="unsubscribed">Unsubscribed</option>
+          <option value="bounced">Hard bounced</option>
+          <option value="manual">Manual opt-out</option>
+        </select>
+        <button class="btn btn--primary" id="supAddBtn" type="button">Add to suppression list</button>
+      </div>
+    </div>
+    <ul class="queue" id="supList"></ul>
+    <p class="queue__empty" id="supEmpty" hidden>No suppressed addresses yet.</p>
+    <div class="modal__actions">
+      <button class="btn" id="supClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Template studio ───────────────────────────────────────────── -->
+<div class="modal" id="templateModal" hidden>
+  <div class="modal__card modal__card--studio" role="dialog" aria-modal="true" aria-labelledby="templateStudioTitle">
+    <div class="studio__head">
+      <h2 id="templateStudioTitle">Template studio</h2>
+      <span class="queue__meta" id="tplSizeBadge">0 KB</span>
+    </div>
+    <div class="studio__toolbar">
+      <select id="tplSelect" aria-label="Select template to edit"></select>
+      <button class="btn" id="tplNewBtn" type="button">New</button>
+      <button class="btn" id="tplDupBtn" type="button">Duplicate</button>
+      <button class="btn btn--quiet btn--danger-text" id="tplDeleteBtn" type="button">Delete</button>
+    </div>
+    <div class="studio__tokens">
+      <button type="button" class="token" data-tpl-snippet="{{name | Member}}">+ {{name | Member}}</button>
+      <button type="button" class="token" data-tpl-snippet="{{company}}">+ {{company}}</button>
+      <button type="button" class="token" data-tpl-snippet="{{unsubscribe_url}}">+ {{unsubscribe_url}}</button>
+    </div>
+    <textarea id="tplEditor" class="studio__editor" rows="13" spellcheck="false"></textarea>
+    <div class="studio__assets">
+      <div class="studio__assets-head">
+        <span>Inline images (<code>cid:</code>)</span>
+        <div>
+          <button class="btn btn--quiet" id="tplUploadAssetBtn" type="button">Upload image</button>
+          <input id="tplAssetInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        </div>
+      </div>
+      <ul class="studio__asset-list" id="tplAssetList"></ul>
+    </div>
+    <div class="modal__actions">
+      <button class="btn" id="tplCloseBtn" type="button">Close</button>
+      <button class="btn btn--primary" id="tplSaveBtn" type="button">Save template</button>
     </div>
   </div>
 </div>

@@ -29,3 +29,21 @@ same line. Adjusting the harness resolved these failures without product changes
 The run did not exercise external SMTP authentication, provider STARTTLS,
 public certificate trust, or delivery beyond the local SMTP inbox. Browser
 verification covered Chrome only.
+
+## Keyboard and narrow screens
+
+Chrome rendered all seven primary views at 320, 375, and 1280 CSS pixels
+without page-level or main-content horizontal overflow. At 320 × 640 the
+send review fit within the viewport. The keyboard activated the skip link, which
+moved focus to the main landmark, and primary navigation moved focus to the
+new view heading. The focused skip link displayed an outline. The send review
+focused its confirmation checkbox, left the action disabled until confirmation,
+and returned focus to the trigger when dismissed with Escape.
+
+The Port field was reachable by its accessible name. An invalid value moved
+focus to the field, marked it invalid and displayed the inline error. The empty
+campaign history and schedule states were visible. No UI defect was reproduced
+in these scenarios. The first keyboard run reused a page whose focus had
+already moved and received `Check connection` instead of `Skip to content`.
+Using a fresh page for the first-Tab check resolved the harness failure.
+Screen readers and browsers other than Chrome were outside this pass.

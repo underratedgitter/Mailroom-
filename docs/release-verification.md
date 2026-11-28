@@ -63,3 +63,16 @@ scheduled time`. The automated regression reproduced two missed sends. The
 scheduler now calculates the grace cutoff once per startup. The automated
 regression passed, and a repeat of the real SMTP run verified that the online
 campaign was delivered with zero grace, alongside the same restart behavior.
+
+## Docker Compose
+
+Docker Engine 29.8.0 and Compose 5.5.1 validated the configuration and built
+and started a separate project from a clean copy of the release files. Compose
+reported the container healthy. From the host, both `/api/health` and
+`/api/ready` returned HTTP 200. Readiness reported templates, logs, storage,
+and the scheduler healthy. The smoke-test container was stopped afterward.
+
+The initial engine check returned `connect: no such file or directory` for the
+Docker Desktop socket. Opening Docker Desktop brought the socket online. An
+initial config check also rejected the generated project name because it
+contained uppercase characters. A lowercase test project name passed.

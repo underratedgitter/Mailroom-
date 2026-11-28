@@ -10,13 +10,16 @@ import {
   runCampaign,
 } from '../lib/core.mjs';
 import { conflict, errMsg, errStatus, httpError } from '../lib/errors.mjs';
-import { resolveInput } from './recipients.mjs';
+import { captureInlineAssets, consumeReview, draftRevision, resolveInput, snapshotInlineAssets } from './recipients.mjs';
 import { complianceIssue, smtpState } from './settings.mjs';
 
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
 /** @typedef {import('./index.mjs').ServerState} ServerState */
 /** @typedef {import('../lib/core.mjs').Recipient} Recipient */
+/** @typedef {import('../lib/mailer.mjs').SmtpConfig} SmtpConfig */
+/** @typedef {ReturnType<typeof snapshotInlineAssets>} InlineAssets */
+/** @typedef {NonNullable<ReturnType<typeof consumeReview>>['holds']} ReviewHolds */
 /** @typedef {import('../lib/core.mjs').CampaignEvent} CampaignEvent */
 /** @typedef {{ sent: number, failed: number, skipped: number, failures: unknown[], stopped: boolean, error?: string, remaining?: number, total?: number, logPath?: string | null, suppressed?: number, uncertain?: unknown[] }} JobSummary */
 /**
@@ -142,15 +145,14 @@ function emit(job, event) {
  * Used by POST /api/send and by the scheduler.
  * @param {StartCampaignInput} input
  * @param {ServerState} state
- * @param {{ delay?: number }} [options]
+ * @param {{ delay?: number, cfg?: SmtpConfig, inlineAssets?: InlineAssets, reviewHolds?: ReviewHolds }} [options]
  * @returns {CampaignJob}
  */
-export function startCampaign(input, state, { delay = 0 } = {}) {
-  const cfg = resolveSmtpConfig();
+export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig(), inlineAssets, reviewHolds } = {}) {
   const job = createJob(state);
 
   (async () => {
-    const mailer = createMailer(cfg);
+    const mailer = createMailer(cfg, { inlineAssets });
     try {
       const issue = complianceIssue(cfg);
       if (issue) throw new Error(issue);
@@ -174,6 +176,7 @@ export function startCampaign(input, state, { delay = 0 } = {}) {
         assetsDir: input.assetsDir,
         campaignId: input.campaignId,
         alreadySent: input.alreadySent,
+        reviewHolds,
         suppressionPath: state.suppressionPath,
         delayMs: delay,
         mailer,
@@ -224,28 +227,35 @@ export const routes = [
       const issue = complianceIssue(cfg);
       if (issue) return fail(400, issue);
 
-      const idx = Math.max(0, Math.min(input.parsed.recipients.length - 1, Number(body.index) || 0));
+      const idx = Math.max(0, Math.min(input.parsed.recipients.length - 1, Math.trunc(Number(body.index) || 0)));
       const rec = { ...input.parsed.recipients[idx], _email: to };
-      const mailer = createMailer(cfg);
-      const verify = await mailer.verify();
-      if (!verify.ok) {
+      const html = render(input.templateHtml, rec, cfg);
+      const inlineAssets = snapshotInlineAssets(input, cfg);
+      const revision = draftRevision(input, cfg, inlineAssets);
+      captureInlineAssets(inlineAssets, html, input.assetsDir);
+      const mailer = createMailer(cfg, { inlineAssets });
+      try {
+        const verify = await mailer.verify();
+        if (!verify.ok) return json(200, { ok: false, error: verify.error });
+        if (isSuppressed(state.suppressionPath, to)) return fail(400, `${to} is on the suppression list`);
+        const result = await mailer.send({
+          to,
+          subject: renderSubject(input.subject, rec),
+          html,
+          assetsDir: input.assetsDir,
+        });
+        return json(200, {
+          ok: result.success,
+          uncertain: !result.success && result.uncertain,
+          error: result.success ? null : result.error,
+          revision: result.success ? revision : undefined,
+          messageId: result.success ? result.messageId : null,
+          inline: result.success ? result.inline : 0,
+          from: cfg.from,
+        });
+      } finally {
         mailer.close();
-        return json(200, { ok: false, error: verify.error });
       }
-      const result = await mailer.send({
-        to,
-        subject: renderSubject(input.subject, rec),
-        html: render(input.templateHtml, rec, cfg),
-        assetsDir: input.assetsDir,
-      });
-      mailer.close();
-      return json(200, {
-        ok: result.success,
-        error: result.success ? null : result.error,
-        messageId: result.success ? result.messageId : null,
-        inline: result.success ? result.inline : 0,
-        from: cfg.from,
-      });
     },
   },
   {
@@ -254,16 +264,25 @@ export const routes = [
     handler: async ({ readJson, json, fail, state }) => {
       const body = await readJson();
       if (body.confirm !== true) return fail(400, 'Send was not confirmed');
+      const reviewId = body.reviewId;
+      if (typeof reviewId !== 'string' || !reviewId) return fail(400, 'Review this campaign before sending');
+      if (runningJob()) return fail(409, 'A campaign is already running');
+      const review = consumeReview(reviewId);
+      if (!review || review.delay !== body.delay) return fail(409, 'Campaign review expired or changed. Review the campaign again.');
       const input = resolveInput(body, state);
       const cfg = resolveSmtpConfig();
       if (!cfg.configured) return fail(400, 'SMTP credentials are not set');
       const issue = complianceIssue(cfg);
       if (issue) return fail(400, issue);
 
+      const inlineAssets = snapshotInlineAssets(input, cfg);
+      if (draftRevision(input, cfg, inlineAssets) !== review.revision) {
+        return fail(409, 'Campaign changed since review. Review the campaign again.');
+      }
       const delay = delayFrom(body.delay);
       let job;
       try {
-        job = startCampaign(input, state, { delay });
+        job = startCampaign(input, state, { delay, cfg, inlineAssets, reviewHolds: review.holds });
       } catch (err) {
         return fail(resStatus(err), errMsg(err));
       }

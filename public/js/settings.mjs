@@ -4,7 +4,30 @@ import { setConn } from './overview.mjs';
 
 export const WEBHOOK_PATH = '/api/webhooks/bounces';
 
+const SETTINGS_FIELDS = {
+  host: 'setHost',
+  port: 'setPort',
+  secure: 'setSecure',
+  user: 'setUser',
+  pass: 'setPass',
+  from: 'setFrom',
+  replyTo: 'setReplyTo',
+  unsubscribeUrl: 'setUnsubUrl',
+  publicUrl: 'setPublicUrl',
+  maxPerHour: 'setMaxPerHour',
+  maxPerDomainPerHour: 'setMaxPerDomainPerHour',
+  maxPerDay: 'setMaxPerDay',
+};
+
 let savedMailbox = null;
+let fieldError = null;
+let formRevision = 0;
+
+function rememberSavedMailbox(settings) {
+  savedMailbox = settings.passwordSet
+    ? { host: String(settings.host || '').toLowerCase(), user: String(settings.user || '') }
+    : null;
+}
 
 function updatePasswordHint() {
   const host = ui.setHost.value.trim().toLowerCase();
@@ -23,6 +46,7 @@ export async function loadSettingsForm() {
   try {
     const settings = await api('/api/settings');
     if (state.settingsDirty) return;
+    clearSettingsFieldError();
     ui.setHost.value = settings.host || '';
     ui.setPort.value = settings.port || 465;
     ui.setSecure.value = String(Boolean(settings.secure));
@@ -35,7 +59,7 @@ export async function loadSettingsForm() {
     ui.setMaxPerDomainPerHour.value = settings.maxPerDomainPerHour || '';
     ui.setMaxPerDay.value = settings.maxPerDay || '';
     ui.setPass.value = '';
-    savedMailbox = settings.passwordSet ? { host: ui.setHost.value.toLowerCase(), user: ui.setUser.value } : null;
+    rememberSavedMailbox(settings);
     if (ui.setHost.value.toLowerCase() !== 'smtp.gmail.com' || settings.port !== 465 || !settings.secure) {
       ui.setServerOptions.open = true;
     }
@@ -68,23 +92,55 @@ function setSettingsStatus(text, kind = '') {
   setClass(ui.settingsStatus, 'is-bad', kind === 'bad');
 }
 
+function clearSettingsFieldError() {
+  if (!fieldError) return;
+  const { input, description } = fieldError;
+  input.removeAttribute('aria-invalid');
+  if (description) setAttr(input, 'aria-describedby', description);
+  else input.removeAttribute('aria-describedby');
+  setHidden(ui.settingsFieldError, true);
+  fieldError = null;
+}
+
+function showSettingsError(message, field, revision) {
+  if (revision !== formRevision) return;
+  setSettingsStatus(message, 'bad');
+  if (!Object.hasOwn(SETTINGS_FIELDS, field)) return;
+
+  const input = ui[SETTINGS_FIELDS[field]];
+  const details = input.closest('details');
+  if (details) details.open = true;
+  const note = ui.settingsFieldError;
+  const description = input.getAttribute('aria-describedby');
+  fieldError = { input, description };
+  input.insertAdjacentElement('afterend', note);
+  setText(note, message);
+  setHidden(note, false);
+  setAttr(input, 'aria-invalid', 'true');
+  setAttr(input, 'aria-describedby', [description, note.id].filter(Boolean).join(' '));
+  input.focus();
+}
+
 function settingsBusy(busy) {
   ui.settingsTestBtn.disabled = busy;
   ui.settingsSaveBtn.disabled = busy;
 }
 
 async function testSettings() {
+  const revision = formRevision;
+  clearSettingsFieldError();
   settingsBusy(true);
   setSettingsStatus('Connecting…');
   try {
     const data = await api('/api/settings/test', settingsPayload());
+    if (revision !== formRevision) return;
     if (data.ok) {
       setSettingsStatus('Connected to ' + data.smtp.host + ':' + data.smtp.port + ' as ' + (data.smtp.user || 'local') + '.', 'ok');
     } else {
-      setSettingsStatus(data.error || 'Connection failed.', 'bad');
+      showSettingsError(data.error || 'Connection failed.', data.field, revision);
     }
   } catch (err) {
-    setSettingsStatus(err.message, 'bad');
+    showSettingsError(err.message, err.field, revision);
   } finally {
     settingsBusy(false);
   }
@@ -92,13 +148,22 @@ async function testSettings() {
 
 async function saveSettings(event) {
   event.preventDefault();
+  const revision = formRevision;
+  clearSettingsFieldError();
   const firstRun = !state.setup.configured;
   settingsBusy(true);
   setSettingsStatus('Checking the connection…');
   try {
     const data = await api('/api/settings', settingsPayload());
     if (!data.ok) {
-      setSettingsStatus(data.error || 'Those settings did not work.', 'bad');
+      showSettingsError(data.error || 'Those settings did not work.', data.field, revision);
+      return;
+    }
+    if (revision !== formRevision) {
+      rememberSavedMailbox(data.smtp);
+      updatePasswordHint();
+      setSettingsStatus('The submitted settings were saved. Your newer edits are unsaved.', 'ok');
+      await hooks.loadState();
       return;
     }
     state.settingsDirty = false;
@@ -110,9 +175,9 @@ async function saveSettings(event) {
     await hooks.loadState();
     await loadSettingsForm();
     await refreshPreview({ resetIndex: true });
-    if (firstRun) go('compose');
+    if (firstRun && revision === formRevision) go('compose');
   } catch (err) {
-    setSettingsStatus(err.message, 'bad');
+    showSettingsError(err.message, err.field, revision);
   } finally {
     settingsBusy(false);
   }
@@ -186,8 +251,10 @@ export function initSettings() {
   ui.signOutBtn2.addEventListener('click', signOut);
   ui.settingsForm.addEventListener('submit', saveSettings);
   ui.settingsForm.addEventListener('input', (event) => {
+    formRevision++;
     state.settingsDirty = true;
     setSettingsStatus('');
+    if (event.target === fieldError?.input) clearSettingsFieldError();
     if (event.target === ui.setHost || event.target === ui.setUser) updatePasswordHint();
   });
   // The two common ports each imply a mode; pick it so the selector starts right.

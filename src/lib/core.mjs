@@ -5,7 +5,7 @@
 // drift apart. Anything fatal is thrown as an Error; the callers decide
 // whether that means a non-zero exit or an HTTP 400.
 
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, existsSync, readdirSync, statSync, realpathSync, renameSync, rmSync, linkSync } from 'node:fs';
+import { accessSync, constants, readFileSync, writeFileSync, appendFileSync, mkdirSync, chmodSync, existsSync, lstatSync, readdirSync, statSync, realpathSync, renameSync, rmSync, linkSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { workspaceRoot } from './config.mjs';
@@ -31,6 +31,7 @@ import { errMsg, errCode } from './errors.mjs';
 /** @typedef {{ cfg: SmtpConfig, getTransport: () => import('nodemailer').Transporter, verify: () => Promise<{ ok: boolean, error?: string }>, send: (opts: { to: string, name?: string, subject: string, html: string, assetsDir: string | null | undefined }) => Promise<SendResult>, close: () => void }} Mailer */
 /** @typedef {{ sent: number, failed: number, skipped: number, suppressed: number, failures: FailedRecipient[], uncertain: FailedRecipient[], stopped: boolean, total: number, remaining: number, logPath: string | null }} CampaignRunSummary */
 /** @typedef {{ type: 'progress', index: number, total: number, status: 'sent' | 'skip' | 'failed' | 'uncertain', email: string, error?: string, reason?: string } | { type: 'throttle', email: string, waitMs: number, scope: string | null } | { type: 'fatal', email: string, error: string } | { type: 'done', summary: CampaignRunSummary }} CampaignEvent */
+/** @typedef {'already-sent' | 'uncertain' | 'suppressed'} RecipientSkipReason */
 /**
  * @typedef {{
  *   recipients: Recipient[],
@@ -39,6 +40,7 @@ import { errMsg, errCode } from './errors.mjs';
  *   assetsDir: string | null | undefined,
  *   campaignId?: string,
  *   alreadySent?: Set<string>,
+ *   reviewHolds?: Map<string, RecipientSkipReason>,
  *   suppressionPath?: string,
  *   limits?: RateLimits,
  *   delayMs?: number,
@@ -678,6 +680,20 @@ export function uncertainAddresses(entries, campaignId = '') {
 }
 
 /**
+ * @param {string} email
+ * @param {ReadonlySet<string>} alreadySent
+ * @param {ReadonlySet<string>} unresolved
+ * @param {(normalizedEmail: string) => boolean} isBlocked
+ * @returns {RecipientSkipReason | null}
+ */
+export function recipientSkipReason(email, alreadySent, unresolved, isBlocked) {
+  const address = email.toLowerCase();
+  if (alreadySent.has(address)) return 'already-sent';
+  if (unresolved.has(address)) return 'uncertain';
+  return isBlocked(address) ? 'suppressed' : null;
+}
+
+/**
  * How many of these recipients are already in `alreadySent`; the set also holds addresses of other lists.
  * @param {Recipient[]} recipients
  * @param {Set<string>} alreadySent
@@ -1006,23 +1022,44 @@ function parseSuppressionLine(line) {
 
 /**
  * @param {string} path
+ * @param {{ allowMissingParent?: boolean }} [options]
  * @returns {{ stamp: string, set: Set<string>, entries: SuppressionEntry[] }}
  */
-function readSuppressionSnapshot(path) {
+function readSuppressionSnapshot(path, { allowMissingParent = false } = {}) {
   let stamp;
   try {
     const stats = statSync(path);
-    stamp = `${stats.mtimeMs}:${stats.size}`;
-  } catch {
-    suppressionCache.delete(path);
+    if (!stats.isFile()) throw new Error('Expected a file');
+    stamp = `${stats.dev}:${stats.ino}:${stats.ctimeMs}:${stats.mtimeMs}:${stats.size}`;
+  } catch (err) {
+    if (errCode(err) !== 'ENOENT') throw suppressionReadError(path, err);
+    if (suppressionCache.has(path)) throw suppressionReadError(path, err);
+    let pathExists;
+    try {
+      pathExists = lstatSync(path, { throwIfNoEntry: false });
+    } catch (missing) {
+      throw suppressionReadError(path, missing);
+    }
+    if (pathExists) throw suppressionReadError(path, err);
+    try {
+      accessSync(dirname(path), constants.R_OK | constants.X_OK);
+    } catch (parentError) {
+      if (!allowMissingParent || errCode(parentError) !== 'ENOENT') throw suppressionReadError(path, parentError);
+    }
     return { stamp: '', set: new Set(), entries: [] };
   }
   const hit = suppressionCache.get(path);
   if (hit && hit.stamp === stamp) return hit;
 
+  let raw;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (err) {
+    throw suppressionReadError(path, err);
+  }
   /** @type {Map<string, SuppressionEntry>} */
   const byEmail = new Map();
-  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+  for (const line of raw.split(/\r?\n/)) {
     const entry = parseSuppressionLine(line);
     if (!entry) continue;
     const prev = byEmail.get(entry.email);
@@ -1036,6 +1073,21 @@ function readSuppressionSnapshot(path) {
   const snapshot = { stamp, set: new Set(entries.map((e) => e.email)), entries };
   suppressionCache.set(path, snapshot);
   return snapshot;
+}
+
+/** @param {string} path @param {unknown} err */
+function suppressionReadError(path, err) {
+  return new Error(`Cannot read the suppression list ${path}: ${errMsg(err)}`, { cause: err });
+}
+
+/** @param {string} path */
+export function isSuppressionStorageHealthy(path) {
+  try {
+    readSuppressionSnapshot(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1067,10 +1119,11 @@ export const isSuppressed = (path, email) => loadSuppressed(path).has(String(ema
  * @param {string} path
  * @param {string[]} emails
  * @param {string} [reason]
+ * @param {{ createParent?: boolean }} [options]
  * @returns {{ added: string[], already: string[], invalid: string[] }}
  */
-export function addSuppressed(path, emails, reason = 'manual') {
-  const known = loadSuppressed(path);
+export function addSuppressed(path, emails, reason = 'manual', { createParent = true } = {}) {
+  const known = readSuppressionSnapshot(path, { allowMissingParent: createParent }).set;
   /** @type {string[]} */
   const added = [];
   /** @type {string[]} */
@@ -1085,7 +1138,7 @@ export function addSuppressed(path, emails, reason = 'manual') {
   }
   if (!added.length) return { added, already, invalid };
 
-  mkdirSync(dirname(path), { recursive: true });
+  if (createParent) mkdirSync(dirname(path), { recursive: true });
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const label = String(reason || 'manual').replace(/[\r\n,;"]+/g, ' ').trim().slice(0, 80) || 'manual';
   const at = new Date().toISOString();
@@ -1258,9 +1311,10 @@ const isConnectionLevel = (err) => err.responseCode === 421 || /^(ECONN\w*|ESOCK
 
 /**
  * @param {SmtpConfig} [cfg]
+ * @param {{inlineAssets?: ReadonlyMap<string, {filename: string, content: Buffer}>}} [options]
  * @returns {Mailer}
  */
-export function createMailer(cfg = resolveSmtpConfig()) {
+export function createMailer(cfg = resolveSmtpConfig(), { inlineAssets } = {}) {
   /** @type {import('nodemailer').Transporter | null} */
   let transport = null;
 
@@ -1315,7 +1369,12 @@ export function createMailer(cfg = resolveSmtpConfig()) {
    * @returns {Promise<SendResult>}
    */
   async function send({ to, name = '', subject, html, assetsDir }) {
-    const attachments = attachmentsFor(html, assetsDir);
+    const attachments = inlineAssets
+      ? [...new Set([...html.matchAll(/cid:([^"'\s>)]+)/g)].map((match) => match[1]))].flatMap((cid) => {
+          const asset = inlineAssets.get(cid);
+          return asset ? [{ ...asset, cid }] : [];
+        })
+      : attachmentsFor(html, assetsDir);
     let dataStarted = false;
     try {
       /** @type {import('nodemailer').SendMailOptions & { onDataStart?: () => void }} */
@@ -1422,7 +1481,8 @@ async function sendCampaign({
   subjectTemplate,
   assetsDir,
   campaignId = '',
-  alreadySent = new Set(),
+  alreadySent,
+  reviewHolds,
   suppressionPath = defaultSuppressionPath(),
   limits = rateLimitsFromEnv(),
   delayMs = 4000,
@@ -1463,6 +1523,10 @@ async function sendCampaign({
     rmSync(history.pendingPath);
   }
   const priorEntries = history?.entries ?? [];
+  // An explicit snapshot opts into resume checks. Combine it with outcomes
+  // recorded since preflight while retaining older entries from the snapshot.
+  const sentAtStart = alreadySent ? sentAddresses(priorEntries, campaignId) : new Set();
+  if (alreadySent) for (const email of alreadySent) sentAtStart.add(email);
   const unresolved = uncertainAddresses(priorEntries, campaignId);
 
   // Sends from earlier runs in the last 24 hours count against hourly/daily ceilings too.
@@ -1499,10 +1563,9 @@ async function sendCampaign({
       onEvent({ type: 'progress', index: i + 1, total, status: 'skip', email: addr, reason });
     };
 
-    if (alreadySent.has(addr.toLowerCase())) { skip('already-sent'); continue; }
-    if (unresolved.has(addr.toLowerCase())) { skip('uncertain'); continue; }
-    // Checked afresh for every message: an unsubscribe that arrives mid-run counts.
-    if (isSuppressed(suppressionPath, addr)) { skip('suppressed'); continue; }
+    const reason = recipientSkipReason(addr, sentAtStart, unresolved, (email) => isSuppressed(suppressionPath, email))
+      ?? reviewHolds?.get(addr.toLowerCase());
+    if (reason) { skip(reason); continue; }
 
     const domain = addressDomain(addr);
     const gate = limiter.check(domain);
@@ -1572,7 +1635,7 @@ async function sendCampaign({
       else { failed++; failures.push({ email: addr, error: result.error }); }
       // The server said this mailbox does not exist: never write to it again.
       const bounced = !result.uncertain && isHardBounce(result);
-      if (bounced) addSuppressed(suppressionPath, [addr], 'hard-bounce');
+      if (bounced) addSuppressed(suppressionPath, [addr], 'hard-bounce', { createParent: false });
       finishAttempt({ status, ...failureDetails(result) });
       onEvent({ type: 'progress', index: i + 1, total, status, email: addr, error: result.error, ...(bounced ? { reason: 'hard-bounce' } : {}) });
 

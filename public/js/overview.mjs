@@ -1,5 +1,6 @@
 import {
   api,
+  body,
   baseName,
   currentDelay,
   debounce,
@@ -175,6 +176,7 @@ export function draftChecks() {
   const held = p ? [
     p.skipped ? p.skipped + ' already sent' : null,
     p.suppressed ? p.suppressed + ' suppressed' : null,
+    p.uncertain ? p.uncertain + ' previously unconfirmed' : null,
   ].filter(Boolean) : [];
 
   return {
@@ -201,7 +203,7 @@ export function draftChecks() {
       ok: Boolean(p && !p.warnings?.length),
       text: !p ? 'Checked once there is a preview.'
         : p.warnings?.length ? p.warnings.map((w) => w.message).join(' ')
-          : 'Every link works and there is an unsubscribe link.',
+          : 'Link formatting checks passed. An unsubscribe link was found.',
     },
   };
 }
@@ -221,7 +223,11 @@ export function renderDraft() {
   setStep('mailbox', checks.mailbox.ok, checks.mailbox.ok ? checks.mailbox.text : 'Required before anything can be sent.');
   setStep('compose', checks.compose.ok, checks.compose.text);
   setStep('recipients', checks.recipients.ok, checks.recipients.text);
-  setStep('test', state.tested, state.tested ? 'Test delivered in this session.' : 'Recommended before every campaign.');
+  const test = state.tested;
+  const testCurrent = Boolean(test && p?.revision === test.revision
+    && test.draft === JSON.stringify(body({ index: state.index })) && test.to === ui.testTo.value.trim());
+  setStep('test', testCurrent, testCurrent ? 'SMTP accepted the test. Check your inbox.'
+    : test ? 'Run a new test for the current draft.' : 'Recommended before every campaign.');
 
   setText(ui.sumFrom, state.smtp.from || '(not set)');
   setText(ui.sumSubject, p ? p.subject : (ui.subject.value.trim() || '—'));

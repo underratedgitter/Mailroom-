@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CSV, startServer, post, get } from './helpers/server.mjs';
+import { tmpdir } from 'node:os';
+import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
+import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATE = 'templates/bcci-connect.html';
@@ -234,4 +236,129 @@ test('template studio creates, reads, saves, uploads/deletes assets, duplicates,
   t.after(() => rmSync(join(ROOT, 'templates', `ext-dir-${process.pid}`), { recursive: true, force: true }));
   symlinkSync(join(ROOT, 'templates', `ext-dir-${process.pid}`), symAssetsDir);
   assert.equal((await post(server.base, '/api/templates/assets', { template: `templates/${stem}.html`, filename: 'ok.png', dataBase64: pngBytes })).status, 400);
+});
+
+async function reviewFixture(t, options) {
+  const sink = await startSmtpSink(options);
+  const workDir = mkdtempSync(join(tmpdir(), 'mailroom-review-'));
+  t.after(() => sink.close());
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const state = join(workDir, 'state');
+  const server = await startServer({
+    dir: workDir,
+    env: {
+      MAILROOM_STATE_DIR: state,
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(sink.port),
+      EMAIL_FROM: 'Desk <desk@local.test>',
+    },
+  });
+  t.after(() => server.stop({ keepData: true }));
+  const draft = { html: 'templates/review.html', csv: 'data/review.csv', subject: 'Hi {{name}}', campaign: 'review', delay: 0 };
+  const csv = join(state, draft.csv);
+  const template = join(state, draft.html);
+  const assets = join(state, 'templates', 'review-assets');
+  const image = join(assets, 'banner.png');
+  mkdirSync(assets);
+  writeFileSync(csv, 'email,name\nfirst@example.test,First\nsecond@example.test,Second\nthird@example.test,Third\nfourth@example.test,Fourth\n');
+  writeFileSync(template, '<p>Hello {{name}}</p><img src="cid:banner">');
+  writeFileSync(image, 'inline-reviewed-asset');
+  return { server, sink, draft, csv, template, image };
+}
+
+test('send requires a review and stops when the approved message or audience is stale', async (t) => {
+  const { server, sink, draft, csv, template, image } = await reviewFixture(t);
+  const { base } = server;
+  const review = async () => {
+    const response = await post(base, '/api/preview', { ...draft, review: true });
+    assert.equal(response.status, 200);
+    assert.ok(response.data.reviewId);
+    return response.data.reviewId;
+  };
+  const send = (reviewId, changes) => post(base, '/api/send', { ...draft, ...changes, confirm: true, reviewId });
+  assert.equal((await send(undefined)).status, 400);
+  assert.equal((await send(await review(), { subject: 'Changed' })).status, 409);
+
+  for (const [path, replacement] of [
+    [csv, 'email,name\nnew-recipient@example.test,New\n'],
+    [template, '<p>Changed</p><img src="cid:banner">'],
+    [image, 'changed-inline-asset'],
+  ]) {
+    const reviewId = await review();
+    const initial = readFileSync(path);
+    writeFileSync(path, replacement);
+    assert.equal((await send(reviewId)).status, 409);
+    writeFileSync(path, initial);
+  }
+  const reviewId = await review();
+  assert.equal((await post(base, '/api/settings', { from: 'Other <other@local.test>', test: false })).status, 200);
+  assert.equal((await send(reviewId)).status, 409);
+  assert.equal(sink.connectionCount(), 0);
+});
+
+test('review agrees with actual eligibility and accepts a late opt-out', async (t) => {
+  const { server, sink, draft } = await reviewFixture(t);
+  const at = new Date().toISOString();
+  writeFileSync(join(server.workDir, 'sent.jsonl'), [
+    { campaign: draft.campaign, email: 'first@example.test', status: 'uncertain', at },
+    { campaign: draft.campaign, email: 'second@example.test', status: 'sent', at },
+  ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+  assert.equal((await post(server.base, '/api/suppress', { emails: 'third@example.test' })).status, 200);
+
+  const response = await post(server.base, '/api/preview', { ...draft, review: true });
+  assert.equal(response.status, 200);
+  assert.equal(response.data.willSend, 1);
+  assert.equal(response.data.uncertain, 1);
+  assert.equal(response.data.skipped, 1);
+  assert.equal(response.data.suppressed, 1);
+  assert.equal(response.data.firstTo, 'fourth@example.test');
+  assert.equal((await post(server.base, '/api/unsuppress', { email: 'third@example.test' })).status, 200);
+  assert.equal((await post(server.base, '/api/suppress', { emails: 'fourth@example.test' })).status, 200);
+  const started = await post(server.base, '/api/send', {
+    ...draft, confirm: true, reviewId: response.data.reviewId,
+  });
+  assert.equal(started.status, 202);
+  for (let remaining = 30; remaining > 0; remaining--) {
+    const active = await get(server.base, '/api/jobs/active');
+    if (!active.data.jobId) break;
+    await wait(50);
+  }
+  assert.equal(sink.messages.length, 0);
+  const log = readFileSync(join(server.workDir, 'sent.jsonl'), 'utf8');
+  const entries = log.trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(entries.some(({ email, status, reason }) => email === 'fourth@example.test' && status === 'skipped' && reason === 'suppressed'));
+  assert.ok(entries.some(({ email, status, reason }) => email === 'third@example.test' && status === 'skipped' && reason === 'suppressed'));
+  const repeated = await post(server.base, '/api/send', {
+    ...draft, confirm: true, reviewId: response.data.reviewId,
+  });
+  assert.equal(repeated.status, 409);
+});
+
+test('test send exposes an uncertain SMTP outcome after DATA', async (t) => {
+  const { server, sink, draft } = await reviewFixture(t, { stall: () => 'drop' });
+  const response = await post(server.base, '/api/test', { ...draft, to: 'test@example.test' });
+  assert.equal(response.status, 200);
+  assert.equal(response.data.ok, false);
+  assert.equal(response.data.uncertain, true);
+  assert.equal(sink.messages.length, 1);
+});
+
+test('campaign review and test send resolve inline CIDs from merge fields', async (t) => {
+  const { server, sink, draft, csv, template, image } = await reviewFixture(t);
+  writeFileSync(csv, 'email,banner\nfirst@example.test,cid:banner\n');
+  writeFileSync(template, '<img src={{ banner }}><img src="cid:{{ email }}">');
+  writeFileSync(join(dirname(image), 'test@example.test.png'), 'test-only-inline-asset');
+
+  const testMessage = await post(server.base, '/api/test', { ...draft, to: 'test@example.test' });
+  assert.equal(testMessage.status, 200);
+  assert.equal(testMessage.data.ok, true);
+  assert.equal(testMessage.data.inline, 2);
+
+  const preview = await post(server.base, '/api/preview', { ...draft, review: true });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.data.revision, testMessage.data.revision);
+  writeFileSync(image, 'changed-inline-asset');
+  const stale = await post(server.base, '/api/send', { ...draft, confirm: true, reviewId: preview.data.reviewId });
+  assert.equal(stale.status, 409);
+  assert.equal(sink.messages.length, 1);
 });

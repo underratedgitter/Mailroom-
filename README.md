@@ -243,9 +243,15 @@ add the address to `suppressed.csv` without requiring a login), otherwise
 with the subject `unsubscribe`. All bundled templates use it; people who opt
 out via `mailto:` or an external endpoint still need adding to the suppression list.
 
-**Send** — a confirmation gate, then per-recipient progress over a live stream.
-Re-running a campaign skips everyone it already mailed. Close the tab and the
-send continues; reopen it and the page re-attaches.
+**Send** — review the current sender, subject, eligible recipients and holds,
+then follow per-recipient progress over a live stream. Draft, recipient, inline
+asset or sender changes require a fresh review. A later opt-out is still
+honoured. Re-running a campaign skips everyone it already mailed. Close the tab
+and the send continues. Reopen it and the page re-attaches.
+
+API clients request a one-use review with `POST /api/preview` and
+`review: true`, then submit the same draft and delay to `POST /api/send` with
+`confirm: true` and the returned `reviewId`.
 
 **Schedule** — the **Schedule** page queues the same campaign for a later date
 and time (in your machine's time zone). The queue lives in `logs/schedule.json`,
@@ -351,12 +357,15 @@ sends alike:
   Two Mailroom processes cannot send from the same log at the same moment (see
   *How it behaves*), so windows are never counted twice.
 - **Bounce and complaint webhooks.** `POST /api/webhooks/bounces` accepts
-  Mailroom events and direct Postmark, Resend and Amazon SES event payloads.
+  Mailroom events and direct Postmark, Resend, Amazon SES and SendGrid event
+  payloads.
   Use a logged-in admin session or configure `MAILROOM_WEBHOOK_SECRET` and
   send `Authorization: Bearer <secret>` or
   `X-Mailroom-Signature: sha256=<hmac-hex>`. A provider integration can use a
   forwarding service to unwrap any outer envelope and add Mailroom's
-  credentials. Hard bounces and complaints are added to suppression.
+  credentials. Confirmed permanent bounces and complaints are added to
+  suppression. The response counts transient bounces in `ignoredSoft` and
+  events that cannot be classified or applied in `ignoredUnknown`.
 - **Sender DNS pre-flight.** Settings checks MX, SPF (including the RFC 7208
   10-lookup limit and `+all` rejection), DMARC policy, and DKIM selector TXT
   records via `POST /api/settings/dns`.
@@ -391,6 +400,7 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `DKIM_SELECTOR` | unset | Default DKIM selector tested by DNS pre-flight checks when none is entered |
 | `SUPPRESSION_FILE` | `data/suppressed.csv` | Suppression list location (CLI: `--suppression-file`); the default is in the install folder for the CLI and the browser alike |
 | `SCHEDULE_FILE` | `logs/schedule.json` | Scheduled campaign queue file location |
+| `MAILROOM_PAUSE_SCHEDULER` | unset | Set to `1` to prevent scheduled delivery while inspecting restored state |
 | `MAX_PER_HOUR` | `500` | Rolling messages-per-hour ceiling for all domains; `0` turns it off |
 | `MAX_PER_DOMAIN_PER_HOUR` | `0` (off) | Same, per recipient domain (e.g. `gmail.com`); a full domain pauses the run |
 | `MAX_PER_DAY` | `0` (off) | Rolling 24-hour messages ceiling across all campaigns; `0` turns it off |
@@ -494,10 +504,12 @@ config volume and the `data/`, `templates/` and `logs/` mounts.
   you would SMTP credentials and your recipient lists.
 - Restore into a fresh directory with the same service owner. Keep the
   suppression list, send log and archives, `sent.jsonl.pending`, schedule and
-  unsubscribe signing key together. Review pending schedules before restarting,
-  since a due or interrupted campaign can resume automatically. Run
-  `mailroom --doctor`, check `/api/ready` and confirm existing campaigns and
-  suppression totals before enabling routine sends.
+  unsubscribe signing key together. Run `mailroom --doctor`, then start with
+  `MAILROOM_PAUSE_SCHEDULER=1` in the service or Compose environment. Check
+  that `/api/ready` reports `ready: true` and `schedulerPaused: true`, and
+  verify campaigns and suppression totals. Review the Schedule page before
+  removing the setting and restarting. Due campaigns within the grace window
+  and interrupted campaigns can resume automatically after that restart.
 - To move from a checkout to an external state directory, stop Mailroom and
   copy the existing `data/`, `templates/` and `logs/` folders into it. Point
   `MAILROOM_CONFIG` at the existing settings file, or copy it securely to

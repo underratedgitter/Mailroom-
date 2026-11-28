@@ -24,7 +24,7 @@ const INHERITED_ENV = [
   'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE',
   'MAILROOM_PASSWORD', 'MAILROOM_PASSWORD_HASH', 'MAILROOM_TRUST_PROXY',
   'MAILROOM_SESSION_TTL_SECONDS', 'MAILROOM_TLS_CERT', 'MAILROOM_TLS_KEY', 'MAILROOM_ALLOW_INSECURE',
-  'MAILROOM_STATE_DIR', 'GUI_ALLOWED_HOSTS', 'SCHEDULE_FILE', 'SCHEDULER_INTERVAL_MS', 'SCHEDULE_GRACE_MS',
+  'MAILROOM_STATE_DIR', 'GUI_ALLOWED_HOSTS', 'SCHEDULE_FILE', 'SCHEDULER_INTERVAL_MS', 'SCHEDULE_GRACE_MS', 'MAILROOM_PAUSE_SCHEDULER',
   'SEND_LOG_MAX_BYTES', 'SEND_LOG_KEEP',
   'SUPPRESSION_FILE', 'MAX_PER_HOUR', 'MAX_PER_DOMAIN_PER_HOUR', 'MAX_PER_DAY', 'EMAIL_REPLY_TO', 'UNSUBSCRIBE_MAILTO', 'UNSUBSCRIBE_URL',
   'MAILROOM_PUBLIC_URL', 'MAILROOM_UNSUBSCRIBE_SECRET', 'MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET', 'UNSUBSCRIBE_SECRET_FILE',
@@ -144,6 +144,14 @@ export async function post(base, path, body, headers = {}) {
     body: JSON.stringify(body ?? {}),
   });
   return readResponse(res);
+}
+
+export async function reviewedSend(base, draft) {
+  const review = await post(base, '/api/preview', { ...draft, review: true });
+  if (review.status !== 200 || !review.data.reviewId) {
+    throw new Error('Campaign review failed: ' + JSON.stringify(review.data));
+  }
+  return post(base, '/api/send', { ...draft, confirm: true, reviewId: review.data.reviewId });
 }
 
 export async function get(base, path, headers = {}) {

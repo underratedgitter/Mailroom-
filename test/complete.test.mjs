@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
+import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 import {
   createRateLimiter,
@@ -325,7 +325,7 @@ test('POST /api/webhooks/bounces enforces webhook auth and ingests bounces and c
       { type: 'hard-bounce', email: 'hard@example.com' },
       { Type: 'SoftBounce', Email: 'soft@example.com' },
       { Type: 'SpamComplaint', Email: 'spam@example.com' },
-      { type: 'email.bounced', data: { to: ['resend@example.com'] } },
+      { type: 'email.bounced', data: { to: ['resend@example.com'], bounce: { type: 'Permanent' } } },
       { notificationType: 'Bounce', bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'ses@example.com' }] } },
     ],
   }, { authorization: `Bearer ${secret}` });
@@ -354,6 +354,78 @@ test('POST /api/webhooks/bounces enforces webhook auth and ingests bounces and c
   }, { cookie });
   assert.equal(fromAdmin.status, 200);
   assert.deepEqual(fromAdmin.data.added, ['admin-entry@example.test']);
+});
+
+test('bounce webhook suppresses only confirmed permanent bounces and complaints', async (t) => {
+  const secret = 'fixture-webhook-secret';
+  const server = await startServer({ env: { MAILROOM_WEBHOOK_SECRET: secret } });
+  t.after(server.stop);
+  const opts = { authorization: `Bearer ${secret}` };
+  const path = '/api/webhooks/bounces';
+
+  const events = [
+    { notificationType: 'Bounce', bounce: {
+      bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'ses-hard@example.test' }],
+    } },
+    { eventType: 'Bounce', bounce: {
+      bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'ses-soft@example.test' }],
+    } },
+    { notificationType: 'Bounce', bounce: {
+      bounceType: 'Undetermined', bouncedRecipients: [{ emailAddress: 'ses-unknown@example.test' }],
+    } },
+    { notificationType: 'Bounce', bounce: {
+      bouncedRecipients: [{ emailAddress: 'ses-unclassified@example.test' }],
+    } },
+    { notificationType: 'Complaint', complaint: {
+      complainedRecipients: [{ emailAddress: 'ses-complaint@example.test' }],
+    } },
+    { RecordType: 'Bounce', Type: 'HardBounce', TypeCode: 1, Email: 'postmark-hard@example.test' },
+    { RecordType: 'Bounce', TypeCode: 1, Email: 'postmark-code@example.test' },
+    { RecordType: 'Bounce', Type: 'SoftBounce', TypeCode: 4096, Email: 'postmark-soft@example.test' },
+    { RecordType: 'Bounce', TypeCode: 2, Email: 'postmark-transient@example.test' },
+    { RecordType: 'Bounce', Type: 'HardBounce', TypeCode: 2, Email: 'postmark-conflict@example.test' },
+    { RecordType: 'Bounce', Type: 'CustomBounce', Email: 'postmark-unknown@example.test' },
+    { RecordType: 'SpamComplaint', Type: 'SpamComplaint', Email: 'postmark-complaint@example.test' },
+    { type: 'email.bounced', data: {
+      to: ['resend-hard@example.test'], bounce: { type: 'Permanent' },
+    } },
+    { type: 'email.bounced', data: {
+      to: ['resend-soft@example.test'], bounce: { type: 'Transient' },
+    } },
+    { type: 'email.bounced', data: {
+      to: ['resend-unknown@example.test'], bounce: { type: 'Undetermined' },
+    } },
+    { type: 'email.bounced', data: { to: ['resend-unclassified@example.test'] } },
+    { type: 'email.complained', data: { to: ['resend-complaint@example.test'] } },
+    { event: 'bounce', type: 'bounce', email: 'sendgrid-hard@example.test' },
+    { event: 'bounce', type: 'blocked', email: 'sendgrid-soft@example.test' },
+    { event: 'dropped', reason: 'Invalid Template', email: 'sendgrid-dropped@example.test' },
+    { event: 'spamreport', email: 'sendgrid-complaint@example.test' },
+    { type: 'hard-bounce', email: 'mailroom-hard@example.test' },
+    { type: 'bounce', permanent: true, email: 'mailroom-permanent@example.test' },
+    { type: 'hard-bounce', permanent: false, email: 'mailroom-conflict@example.test' },
+    { type: 'bounce', email: 'mailroom-unknown@example.test' },
+    { type: 'complaint-resolved', email: 'mailroom-unknown-complaint@example.test' },
+    { type: 'complaint', email: 'mailroom-complaint@example.test' },
+  ];
+  const expected = [
+    'mailroom-complaint', 'mailroom-hard', 'mailroom-permanent', 'postmark-code', 'postmark-complaint',
+    'postmark-hard', 'resend-complaint', 'resend-hard', 'sendgrid-complaint', 'sendgrid-hard',
+    'ses-complaint', 'ses-hard',
+  ].map((name) => name + '@example.test');
+
+  const result = await post(server.base, path, events, opts);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.added.sort(), expected);
+  assert.equal(result.data.ignoredSoft, 5);
+  assert.equal(result.data.ignoredUnknown, 10);
+  assert.equal(result.data.count, expected.length);
+
+  const retry = await post(server.base, path, { events }, opts);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.data.added, []);
+  assert.deepEqual(retry.data.already.sort(), expected);
+  assert.equal(retry.data.count, expected.length);
 });
 
 test('campaigns, suppression, roster pagination, compose preview meta, and selected-index test send work at scale', async (t) => {
@@ -411,11 +483,11 @@ test('campaigns, suppression, roster pagination, compose preview meta, and selec
   assert.match(sink.messages[0].data, /Subject: Hi Two/);
 
   // Campaign pagination & search.
-  const sendA = await post(server.base, '/api/send', { raw: 'a@example.com, A', html: TEMPLATE, subject: 'A', campaign: 'alpha-nov', delay: 0, confirm: true });
+  const sendA = await reviewedSend(server.base, { raw: 'a@example.com, A', html: TEMPLATE, subject: 'A', campaign: 'alpha-nov', delay: 0 });
   assert.equal(sendA.status, 202);
   await until(() => sink.messages.length >= 2);
   await wait(200);
-  const sendB = await post(server.base, '/api/send', { raw: 'b@example.com, B', html: TEMPLATE, subject: 'B', campaign: 'beta-dec', delay: 0, confirm: true });
+  const sendB = await reviewedSend(server.base, { raw: 'b@example.com, B', html: TEMPLATE, subject: 'B', campaign: 'beta-dec', delay: 0 });
   assert.equal(sendB.status, 202);
   await until(() => sink.messages.length >= 3);
   await wait(200);

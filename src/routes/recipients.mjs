@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import {
   attachmentsFor,
@@ -6,12 +7,12 @@ import {
   csvRowsToCsv,
   htmlToText,
   inlineForPreview,
-  isSuppressed,
   linkWarnings,
   loadSuppressed,
   parseRecipients,
   parseRecipientsText,
   readLog,
+  recipientSkipReason,
   recipientsFromFile,
   recipientsToCsv,
   render,
@@ -19,6 +20,7 @@ import {
   resolveSmtpConfig,
   sentAddresses,
   templateVariables,
+  uncertainAddresses,
 } from '../lib/core.mjs';
 import { errMsg } from '../lib/errors.mjs';
 import { unsubscribeLink } from '../lib/mailer.mjs';
@@ -29,6 +31,10 @@ import { assetsDirFor, realRoot, rel, safePath } from './templates.mjs';
 /** @typedef {import('./index.mjs').ServerState} ServerState */
 /** @typedef {import('../lib/core.mjs').Recipient} Recipient */
 /** @typedef {import('../lib/core.mjs').ParsedRecipients} ParsedRecipients */
+/** @typedef {import('../lib/mailer.mjs').SmtpConfig} SmtpConfig */
+/** @typedef {Map<string, { filename: string, content: Buffer }>} InlineAssets */
+/** @typedef {NonNullable<ReturnType<typeof recipientSkipReason>>} SkipReason */
+/** @typedef {{ revision: string, delay: unknown, holds: Map<string, SkipReason>, expiresAt: number }} CampaignReview */
 /**
  * @typedef {{
  *   csvPath: string | null,
@@ -39,6 +45,7 @@ import { assetsDirFor, realRoot, rel, safePath } from './templates.mjs';
  *   campaignId: string,
  *   parsed: ParsedRecipients,
  *   alreadySent: Set<string>,
+ *   unresolved: Set<string>,
  *   templateHtml: string,
  * }} ResolvedInput
  */
@@ -93,7 +100,7 @@ export function resolveInput(body, state) {
   const campaignId = String(body.campaign ?? '').trim();
   if (subject.length > 300) throw new Error('Subject is too long (300 characters max)');
   if (campaignId.length > 120) throw new Error('Campaign name is too long (120 characters max)');
-  const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
+  const history = readLog(state.logPath);
 
   return {
     csvPath,
@@ -103,9 +110,97 @@ export function resolveInput(body, state) {
     subject,
     campaignId,
     parsed,
-    alreadySent,
+    alreadySent: sentAddresses(history, campaignId),
+    unresolved: uncertainAddresses(history, campaignId),
     templateHtml: readFileSync(templatePath, 'utf8'),
   };
+}
+
+/** @param {InlineAssets} snapshot @param {string} html @param {string | null} assetsDir */
+export function captureInlineAssets(snapshot, html, assetsDir) {
+  for (const { filename, cid, path } of attachmentsFor(html, assetsDir)) {
+    if (!snapshot.has(cid) && statSync(path).isFile()) snapshot.set(cid, { filename, content: readFileSync(path) });
+  }
+}
+
+/** @param {ResolvedInput} input @param {SmtpConfig} cfg */
+export function snapshotInlineAssets(input, cfg) {
+  /** @type {InlineAssets} */
+  const snapshot = new Map();
+  if (!input.assetsDir) return snapshot;
+  const { assetsDir, templateHtml } = input;
+  // CIDs stop at whitespace, quotes, `>`, or `)`. Preserve intact merge
+  // fields while splitting so their replacements can create or extend a CID.
+  const fragments = new Set(templateHtml.match(/(?:\{\{\s*[\w.-]+\s*\}\}|[^"'\s>)])+/g)
+    ?.filter((fragment) => /\{\{\s*[\w.-]+\s*\}\}/.test(fragment)));
+  captureInlineAssets(snapshot, templateHtml, assetsDir);
+  for (const fragment of fragments) {
+    for (const recipient of input.parsed.recipients) {
+      const html = render(fragment, recipient, cfg);
+      if (html.includes('cid:')) captureInlineAssets(snapshot, html, assetsDir);
+    }
+  }
+  return snapshot;
+}
+
+/** @param {ResolvedInput} input @param {SmtpConfig} cfg @param {InlineAssets} assets */
+export function draftRevision(input, cfg, assets) {
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify([
+    input.source, input.templatePath, input.templateHtml, input.subject, input.campaignId,
+    input.parsed.recipients, cfg.host, cfg.port, cfg.secure, cfg.requireTLS, cfg.user, cfg.from, cfg.replyTo,
+    cfg.unsubscribeUrl, cfg.unsubscribeMailto, cfg.publicUrl,
+  ]));
+  for (const [cid, { filename, content }] of assets) {
+    hash.update(JSON.stringify([cid, filename, content.length])).update(content);
+  }
+  return hash.digest('hex');
+}
+
+/** @param {ResolvedInput} input @param {ServerState} state */
+export function campaignEligibility(input, state) {
+  const suppressed = loadSuppressed(state.suppressionPath);
+  /** @type {Map<string, SkipReason>} */
+  const holds = new Map();
+  /** @type {Recipient | null} */
+  let first = null;
+  for (const recipient of input.parsed.recipients) {
+    const key = recipient._email.toLowerCase();
+    const reason = recipientSkipReason(key, input.alreadySent, input.unresolved, (email) => suppressed.has(email));
+    if (reason) holds.set(key, reason);
+    else first ??= recipient;
+  }
+  const counts = { 'already-sent': 0, uncertain: 0, suppressed: 0 };
+  for (const reason of holds.values()) counts[reason]++;
+  return {
+    holds,
+    first,
+    willSend: input.parsed.recipients.length - holds.size,
+    skipped: counts['already-sent'],
+    uncertain: counts.uncertain,
+    suppressed: counts.suppressed,
+  };
+}
+
+const REVIEW_LIMIT = 32;
+const REVIEW_TTL_MS = 10 * 60 * 1000;
+/** @type {Map<string, CampaignReview>} */
+const reviews = new Map();
+
+/** @param {string} revision @param {unknown} delay @param {Map<string, SkipReason>} holds */
+function recordReview(revision, delay, holds) {
+  const id = randomUUID();
+  const oldest = reviews.keys().next().value;
+  if (reviews.size >= REVIEW_LIMIT && oldest) reviews.delete(oldest);
+  reviews.set(id, { revision, delay, holds, expiresAt: Date.now() + REVIEW_TTL_MS });
+  return id;
+}
+
+/** @param {string} id */
+export function consumeReview(id) {
+  const review = reviews.get(id);
+  reviews.delete(id);
+  return review && review.expiresAt > Date.now() ? review : null;
 }
 
 /**
@@ -155,16 +250,16 @@ function placeholdersFor(text, columns) {
  * Rendered message for one recipient, images inlined so a browser can show it.
  * @param {ResolvedInput} input
  * @param {ServerState} state
- * @param {unknown} [index]
+ * @param {Record<string, unknown>} body
  */
-function previewFor(input, state, index = 0) {
-  const i = Math.max(0, Math.min(input.parsed.recipients.length - 1, Number(index) || 0));
-  const rec = input.parsed.recipients[i];
-  /** @param {Recipient} r */
-  const held = (r) => !input.alreadySent.has(r._email.toLowerCase()) && isSuppressed(state.suppressionPath, r._email);
-  const suppressed = input.parsed.recipients.filter(held).length;
-  const skipped = input.parsed.recipients.filter((r) => input.alreadySent.has(r._email.toLowerCase())).length;
+function previewFor(input, state, body) {
+  const { holds, first, ...counts } = campaignEligibility(input, state);
+  const index = Math.max(0, Math.min(input.parsed.recipients.length - 1, Math.trunc(Number(body.index) || 0)));
+  const rec = body.review === true ? (first || input.parsed.recipients[index]) : input.parsed.recipients[index];
+  const i = input.parsed.recipients.indexOf(rec);
   const cfg = resolveSmtpConfig();
+  const revision = body.review === true || body.proof === true ? draftRevision(input, cfg, snapshotInlineAssets(input, cfg)) : undefined;
+  const reviewId = body.review === true && revision ? recordReview(revision, body.delay, holds) : undefined;
   const raw = render(input.templateHtml, rec, cfg);
   const columns = columnRoles(input.parsed.columns || []);
   return {
@@ -180,9 +275,12 @@ function previewFor(input, state, index = 0) {
     html: inlineForPreview(raw, input.assetsDir),
     text: htmlToText(raw),
     bytes: Buffer.byteLength(raw, 'utf8'),
-    willSend: input.parsed.recipients.length - skipped - suppressed,
-    skipped,
-    suppressed,
+    ...counts,
+    firstTo: first?._email || null,
+    from: cfg.from,
+    campaign: input.campaignId,
+    revision,
+    reviewId,
     invalid: input.parsed.invalid,
     duplicates: input.parsed.duplicates,
     truncated: input.parsed.truncated,
@@ -253,7 +351,7 @@ export const routes = [
     handler: async ({ readJson, json, state }) => {
       const body = await readJson();
       const input = resolveInput(body, state);
-      return json(200, previewFor(input, state, body.index));
+      return json(200, previewFor(input, state, body));
     },
   },
   {

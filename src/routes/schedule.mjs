@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { countAlreadySent, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
-import { errMsg } from '../lib/errors.mjs';
+import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
+import { errCode, errMsg, httpError } from '../lib/errors.mjs';
 import { resolveInput } from './recipients.mjs';
 import { delayFrom, runningJob, startCampaign } from './send.mjs';
 import { complianceIssue } from './settings.mjs';
@@ -34,18 +34,67 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
 // The queue lives in a JSON file next to the send log, so a restart keeps it.
 // Each entry stores its recipients at the moment it was scheduled: editing a
 // CSV later cannot change what a queued send will do.
+const scheduleStatuses = new Set(['pending', 'sending', 'sent', 'missed', 'cancelled', 'failed']);
+/** @type {{ path: string, stamp: string | null, healthy: boolean } | null} */
+let lastQueueCheck = null;
+
+/** @param {unknown} value */
+function isScheduleEntry(value) {
+  if (!value || typeof value !== 'object') return false;
+  const entry = /** @type {Record<string, unknown>} */ (value);
+  return typeof entry.id === 'string' && entry.id !== ''
+    && typeof entry.at === 'string' && Number.isFinite(Date.parse(entry.at))
+    && typeof entry.subject === 'string' && typeof entry.template === 'string'
+    && typeof entry.status === 'string' && scheduleStatuses.has(entry.status)
+    && Array.isArray(entry.recipients)
+    && entry.recipients.every((/** @type {unknown} */ recipient) => recipient && typeof recipient === 'object'
+      && 'email' in recipient && typeof recipient.email === 'string' && emailRe.test(recipient.email));
+}
+
+/** @param {string} path */
+function scheduleStamp(path) {
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) throw new Error('Expected a schedule file');
+    return `${stats.dev}:${stats.ino}:${stats.ctimeMs}:${stats.mtimeMs}:${stats.size}`;
+  } catch (err) {
+    if (errCode(err) === 'ENOENT' && !lstatSync(path, { throwIfNoEntry: false })) return null;
+    throw err;
+  }
+}
+
 /**
  * @param {ServerState} state
  * @returns {ScheduleEntry[]}
  */
 function readSchedule(state) {
-  if (!existsSync(state.schedulePath)) return [];
+  const path = state.schedulePath;
+  /** @type {string | null | undefined} */
+  let stamp;
   try {
-    const parsed = JSON.parse(readFileSync(state.schedulePath, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (err) {
-    console.error('[schedule] unreadable file:', errMsg(err));
-    return [];
+    stamp = scheduleStamp(path);
+    const parsed = stamp === null ? [] : JSON.parse(readFileSync(path, 'utf8'));
+    if (!Array.isArray(parsed) || !parsed.every(isScheduleEntry)) throw new Error('Invalid schedule data');
+    lastQueueCheck = { path, stamp, healthy: true };
+    return parsed;
+  } catch (cause) {
+    lastQueueCheck = stamp === undefined ? null : { path, stamp, healthy: false };
+    const error = httpError(503, 'Cannot read the schedule. Check the schedule file before making changes.');
+    throw Object.assign(error, { cause });
+  }
+}
+
+/** @param {ServerState} state */
+export function isScheduleStorageHealthy(state) {
+  try {
+    const stamp = scheduleStamp(state.schedulePath);
+    if (lastQueueCheck?.path === state.schedulePath && lastQueueCheck.stamp === stamp) {
+      return lastQueueCheck.healthy;
+    }
+    readSchedule(state);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -177,15 +226,19 @@ async function fireScheduled(entry, state) {
 /** @type {ReturnType<typeof setInterval> | null} */
 let schedulerTimer = null;
 let ticking = false;
+let schedulerPaused = false;
+let needsRecovery = false;
 
 export const isTicking = () => ticking;
 export const isSchedulerRunning = () => Boolean(schedulerTimer);
+export const isSchedulerPaused = () => schedulerPaused;
 
 /** @param {ServerState} state */
 async function tick(state) {
-  if (ticking || state.isShuttingDown()) return;
+  if (schedulerPaused || ticking || state.isShuttingDown()) return;
   ticking = true;
   try {
+    recoverIfNeeded(state);
     const list = readSchedule(state);
     const now = Date.now();
     let changed = false;
@@ -247,10 +300,24 @@ function recoverSchedule(state) {
   if (changed) writeSchedule(list, state);
 }
 
-/** Starts the queue timer; safe to call twice. @param {ServerState} state */
-export function startScheduler(state) {
-  if (schedulerTimer) return;
+/** @param {ServerState} state */
+function recoverIfNeeded(state) {
+  if (!needsRecovery) return;
   recoverSchedule(state);
+  needsRecovery = false;
+}
+
+/** Starts the queue timer; safe to call twice. @param {ServerState} state @param {{ paused?: boolean }} [options] */
+export function startScheduler(state, { paused = false } = {}) {
+  if (schedulerTimer) return;
+  schedulerPaused = paused;
+  needsRecovery = true;
+  if (schedulerPaused) return;
+  try {
+    recoverIfNeeded(state);
+  } catch (err) {
+    console.error('[schedule] startup could not recover the queue:', errMsg(err));
+  }
   schedulerTimer = setInterval(() => { tick(state).catch(() => {}); }, Math.max(100, state.tickMs));
   setTimeout(() => tick(state).catch(() => {}), 250).unref();
   return schedulerTimer;
@@ -281,6 +348,7 @@ export const routes = [
       now: new Date().toISOString(),
       graceMs: state.graceMs,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      paused: schedulerPaused,
     }),
   },
   {
@@ -338,6 +406,7 @@ export const routes = [
     method: 'POST',
     pattern: /^\/api\/schedule\/([\w-]+)\/(cancel|run|reschedule)$/,
     handler: async ({ match, readJson, json, fail, state }) => {
+      const body = match?.[2] === 'reschedule' ? await readJson() : null;
       const list = readSchedule(state);
       const entry = match ? list.find((e) => e.id === match[1]) : null;
       if (!entry || !match) return fail(404, 'Unknown scheduled campaign');
@@ -355,8 +424,7 @@ export const routes = [
         if (entry.status !== 'pending' && entry.status !== 'missed') {
           return fail(409, `Cannot reschedule a campaign that is ${entry.status}`);
         }
-        const body = await readJson();
-        const parsedAt = parseFutureAt(body.at);
+        const parsedAt = parseFutureAt(body?.at);
         if ('error' in parsedAt) return fail(400, parsedAt.error);
         entry.at = new Date(parsedAt.at).toISOString();
         entry.status = 'pending';
@@ -366,6 +434,7 @@ export const routes = [
         return json(200, { ok: true, entry: scheduleView(state).find((e) => e.id === entry.id) });
       }
 
+      if (schedulerPaused) return fail(409, 'The scheduler is paused. Restart with scheduling enabled to send.');
       if (entry.status === 'sending') return fail(409, 'That campaign is sending already');
       if (runningJob()) return fail(409, 'A campaign is already running');
       entry.at = new Date().toISOString();

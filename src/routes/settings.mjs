@@ -10,12 +10,14 @@ import {
 } from '../lib/core.mjs';
 import { inspectSenderDns } from '../lib/dns.mjs';
 import { errMsg } from '../lib/errors.mjs';
-import { bareAddress, configIssue, publicUrlIssue, unsubscribeUrlIssue } from '../lib/mailer.mjs';
+import { addressDomain, bareAddress, configIssue, publicUrlIssue, unsubscribeUrlIssue } from '../lib/mailer.mjs';
 import { listCsvs } from './recipients.mjs';
 import { listTemplates, rel } from './templates.mjs';
 
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
 /** @typedef {import('../lib/mailer.mjs').SmtpConfig} SmtpConfig */
+/** @typedef {SmtpConfig & { maxPerHour: string, maxPerDomainPerHour: string, maxPerDay: string, publicUrl: string }} FormSmtpConfig */
+/** @typedef {{error: string, field?: keyof FormSmtpConfig}} SettingsIssue */
 
 /**
  * true is implicit TLS, false is STARTTLS; unspecified follows the saved mode, else the port.
@@ -25,9 +27,7 @@ import { listTemplates, rel } from './templates.mjs';
  */
 function secureFrom(value, port) {
   if (value === undefined) return resolveSmtpConfig({ ...process.env, SMTP_PORT: String(port) }).secure;
-  if (typeof value === 'boolean') return value;
-  if (value === 'true' || value === 'false') return value === 'true';
-  throw new Error('Invalid TLS mode: secure must be true (implicit TLS) or false (STARTTLS)');
+  return value === true || value === 'true';
 }
 
 /**
@@ -41,7 +41,7 @@ const textSetting = (value, saved) => (value === undefined ? saved : String(valu
 /**
  * SMTP settings from a settings form, falling back to what is saved.
  * @param {Record<string, unknown>} body
- * @returns {SmtpConfig & { maxPerHour: string, maxPerDomainPerHour: string, maxPerDay: string, publicUrl: string }}
+ * @returns {FormSmtpConfig}
  */
 function smtpConfigFrom(body) {
   const current = resolveSmtpConfig();
@@ -75,36 +75,57 @@ function smtpConfigFrom(body) {
   };
 }
 
-/** @param {SmtpConfig} cfg */
-function smtpConnectionIssue(cfg) {
-  if (!cfg.host) return 'SMTP host is required';
+/** @param {FormSmtpConfig} cfg @param {unknown} secure @returns {SettingsIssue | null} */
+function smtpConnectionIssue(cfg, secure) {
+  if (!cfg.host) return { field: 'host', error: 'SMTP host is required' };
   if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
-    return 'SMTP port must be a whole number between 1 and 65535';
+    return { field: 'port', error: 'SMTP port must be a whole number between 1 and 65535' };
   }
-  if (!cfg.isLocal && !cfg.user) return 'Mailbox address is required';
-  if (!cfg.isLocal && !cfg.pass) return 'An SMTP password or app password is required';
+  if (secure !== undefined && ![true, false, 'true', 'false'].some((mode) => mode === secure)) {
+    return { field: 'secure', error: 'Invalid TLS mode: secure must be true (implicit TLS) or false (STARTTLS)' };
+  }
+  if (!cfg.isLocal && !cfg.user) return { field: 'user', error: 'Mailbox address is required' };
+  if (!cfg.isLocal && !cfg.pass) return { field: 'pass', error: 'An SMTP password or app password is required' };
+  const lineBreak = lineBreakIssue(cfg, ['host', 'user', 'from']);
+  if (lineBreak) return lineBreak;
+  if (cfg.from && !addressDomain(cfg.from)) return { field: 'from', error: 'Enter a full From address such as desk@example.com' };
   return null;
 }
 
 /**
- * Why the optional delivery settings cannot be saved, or null.
- * @param {SmtpConfig & { maxPerHour: string, maxPerDomainPerHour: string, maxPerDay: string, publicUrl: string }} cfg
- * @returns {string | null}
+ * A line break could add a key when the form is saved to the configuration file.
+ * @param {FormSmtpConfig} cfg
+ * @param {(keyof FormSmtpConfig)[]} fields
+ * @returns {SettingsIssue | null}
  */
+function lineBreakIssue(cfg, fields) {
+  const field = fields.find((key) => /[\r\n\0]/.test(String(cfg[key])));
+  return field ? { field, error: 'Settings cannot contain line breaks' } : null;
+}
+
+const RATE_FIELDS = /** @type {const} */ ([
+  ['MAX_PER_HOUR', 'maxPerHour'],
+  ['MAX_PER_DOMAIN_PER_HOUR', 'maxPerDomainPerHour'],
+  ['MAX_PER_DAY', 'maxPerDay'],
+]);
+
+/** @param {FormSmtpConfig} cfg @returns {SettingsIssue | null} */
 function deliverySettingsIssue(cfg) {
+  const lineBreak = lineBreakIssue(cfg, ['replyTo', 'unsubscribeUrl', 'publicUrl', 'maxPerHour', 'maxPerDomainPerHour', 'maxPerDay']);
+  if (lineBreak) return lineBreak;
   if (cfg.replyTo && !emailRe.test(bareAddress(cfg.replyTo))) {
-    return 'Reply-To must be an email address such as help@example.com or Help <help@example.com>';
+    return { field: 'replyTo', error: 'Reply-To must be an email address such as help@example.com or Help <help@example.com>' };
   }
-  const urlIssue = unsubscribeUrlIssue(cfg.unsubscribeUrl) || publicUrlIssue(cfg.publicUrl);
-  if (urlIssue) return urlIssue;
+  const unsubscribeIssue = unsubscribeUrlIssue(cfg.unsubscribeUrl);
+  if (unsubscribeIssue) return { field: 'unsubscribeUrl', error: unsubscribeIssue };
+  const publicIssue = publicUrlIssue(cfg.publicUrl);
+  if (publicIssue) return { field: 'publicUrl', error: publicIssue };
   try {
-    rateLimitsFromEnv({
-      MAX_PER_HOUR: cfg.maxPerHour,
-      MAX_PER_DOMAIN_PER_HOUR: cfg.maxPerDomainPerHour,
-      MAX_PER_DAY: cfg.maxPerDay,
-    });
+    rateLimitsFromEnv(Object.fromEntries(RATE_FIELDS.map(([key, field]) => [key, cfg[field]])));
   } catch (err) {
-    return errMsg(err);
+    const error = errMsg(err);
+    const field = RATE_FIELDS.find(([key]) => error.startsWith(key + ' '))?.[1];
+    return { field, error };
   }
   return null;
 }
@@ -193,11 +214,11 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/settings/test',
-    handler: async ({ readJson, json, fail }) => {
+    handler: async ({ readJson, json }) => {
       const body = await readJson();
       const cfg = smtpConfigFrom(body);
-      const connectionIssue = smtpConnectionIssue(cfg);
-      if (connectionIssue) return fail(400, connectionIssue);
+      const connectionIssue = smtpConnectionIssue(cfg, body.secure);
+      if (connectionIssue) return json(400, connectionIssue);
       const mailer = createMailer(cfg);
       const result = await mailer.verify();
       mailer.close();
@@ -223,21 +244,14 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/settings',
-    handler: async ({ readJson, json, fail, state }) => {
+    handler: async ({ readJson, json, state }) => {
       const body = await readJson();
       const cfg = smtpConfigFrom(body);
-
-      const connectionIssue = smtpConnectionIssue(cfg);
-      if (connectionIssue) return fail(400, connectionIssue);
-      // A relay on this machine needs no sign-in, only a From address to send as.
-      if (!cfg.from) return fail(400, 'A From address is required');
-      if (!cfg.configured) return fail(400, 'Those settings are incomplete');
-      // Each value becomes one line of the config file; a line break would add keys.
-      if ([cfg.host, cfg.user, cfg.from, cfg.replyTo, cfg.unsubscribeUrl, cfg.publicUrl, cfg.maxPerHour, cfg.maxPerDomainPerHour, cfg.maxPerDay].some((value) => /[\r\n\0]/.test(value))) {
-        return fail(400, 'Settings cannot contain line breaks');
-      }
-      const delivery = deliverySettingsIssue(cfg);
-      if (delivery) return fail(400, delivery);
+      const connectionIssue = smtpConnectionIssue(cfg, body.secure);
+      if (connectionIssue) return json(400, connectionIssue);
+      if (!cfg.from) return json(400, { field: 'from', error: 'A From address is required' });
+      const deliveryIssue = deliverySettingsIssue(cfg);
+      if (deliveryIssue) return json(400, deliveryIssue);
 
       let verified = false;
       let verifyError = null;

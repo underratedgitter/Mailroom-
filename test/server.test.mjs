@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
+import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const TEMPLATE = 'templates/bcci-connect.html';
@@ -153,6 +153,12 @@ test('settings save accepts a local relay without credentials and still requires
   t.after(async () => { await server.stop(); await sink.close(); });
   const base = server.base;
 
+  const connection = await post(base, '/api/settings/test', {
+    host: '127.0.0.1', port: sink.port, secure: false, user: '', pass: '', from: '',
+  });
+  assert.equal(connection.status, 200);
+  assert.equal(connection.data.ok, true);
+
   const local = await post(base, '/api/settings', {
     host: '127.0.0.1', port: sink.port, secure: false, user: '', pass: '', from: 'Desk <desk@local.test>',
   });
@@ -170,6 +176,7 @@ test('settings save accepts a local relay without credentials and still requires
   const noFrom = await post(base, '/api/settings', { host: 'localhost', port: sink.port, user: '', pass: '', from: '' });
   assert.equal(noFrom.status, 400);
   assert.match(noFrom.data.error, /From address/);
+  assert.equal(noFrom.data.field, 'from');
 
   // Any other host still needs both credentials.
   const noPass = await post(base, '/api/settings', { host: 'smtp.example.test', port: 587, user: 'desk@example.test', pass: '' });
@@ -186,16 +193,34 @@ test('SMTP test and save give the same field errors without reusing another acco
   });
   t.after(server.stop);
   for (const path of ['/api/settings/test', '/api/settings']) {
-    for (const [fields, message] of [
-      [{ host: '' }, /SMTP host is required/],
-      [{ port: 65536 }, /SMTP port must be a whole number between 1 and 65535/],
-      [{ host: '127.0.0.3', pass: '' }, /password is required/],
-      [{ user: 'other@example.test', pass: '' }, /password is required/],
+    for (const [fields, field, message] of [
+      [{ host: '' }, 'host', /SMTP host is required/],
+      [{ port: 65536 }, 'port', /SMTP port must be a whole number between 1 and 65535/],
+      [{ secure: 'maybe' }, 'secure', /Invalid TLS mode/],
+      [{ user: '' }, 'user', /Mailbox address is required/],
+      [{ host: '127.0.0.3', pass: '' }, 'pass', /password is required/],
+      [{ user: 'other@example.test', pass: '' }, 'pass', /password is required/],
+      [{ from: 'missing-domain' }, 'from', /full From address/],
+      [{ from: 'Desk <desk@example.test>\nmalformed' }, 'from', /line breaks/],
     ]) {
       const res = await post(server.base, path, { ...fields, test: false });
       assert.equal(res.status, 400, JSON.stringify(res.data));
       assert.match(res.data.error, message);
+      assert.equal(res.data.field, field);
     }
+  }
+  for (const [field, value, message] of [
+    ['replyTo', 'missing-domain', /Reply-To/],
+    ['unsubscribeUrl', 'http://example.test/unsubscribe', /UNSUBSCRIBE_URL/],
+    ['publicUrl', 'http://example.test', /MAILROOM_PUBLIC_URL/],
+    ['maxPerHour', 'lots', /MAX_PER_HOUR/],
+    ['maxPerDomainPerHour', '-1', /MAX_PER_DOMAIN_PER_HOUR/],
+    ['maxPerDay', '1.5', /MAX_PER_DAY/],
+  ]) {
+    const res = await post(server.base, '/api/settings', { [field]: value, test: false });
+    assert.equal(res.status, 400, JSON.stringify(res.data));
+    assert.match(res.data.error, message);
+    assert.equal(res.data.field, field);
   }
   const saved = await post(server.base, '/api/settings', { pass: '', test: false });
   assert.equal(saved.status, 200);
@@ -249,15 +274,19 @@ test('setup saves SMTP settings, then preview, roster and send work', async (t) 
   const unconfirmed = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject: 'x' });
   assert.equal(unconfirmed.status, 400);
 
-  const started = await post(base, '/api/send', {
-    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0, confirm: true,
+  const concurrentDraft = { csv: CSV, html: TEMPLATE, subject: 'again', delay: 0 };
+  const concurrentReview = await post(base, '/api/preview', { ...concurrentDraft, review: true });
+  assert.equal(concurrentReview.status, 200);
+  assert.ok(concurrentReview.data.reviewId);
+  const started = await reviewedSend(base, {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0,
   });
   assert.equal(started.status, 202);
   assert.ok(started.data.jobId);
 
   // A second run while the first is in flight is refused.
   const concurrent = await post(base, '/api/send', {
-    csv: CSV, html: TEMPLATE, subject: 'again', delay: 0, confirm: true,
+    ...concurrentDraft, confirm: true, reviewId: concurrentReview.data.reviewId,
   });
   assert.equal(concurrent.status, 409);
 
@@ -352,7 +381,7 @@ test('a subject line reaches the recipient unescaped', async (t) => {
   const preview = await post(base, '/api/preview', { csv: CSV, html: TEMPLATE, subject });
   assert.equal(preview.data.subject, 'Save 20% & more for Director');
 
-  const started = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject, campaign: 'subject-test', delay: 0, confirm: true });
+  const started = await reviewedSend(base, { csv: CSV, html: TEMPLATE, subject, campaign: 'subject-test', delay: 0 });
   assert.equal(started.status, 202);
   await wait(1500);
 
@@ -530,8 +559,8 @@ test('campaign reports and export generate formula-safe sent, failed, and unsent
   });
   await post(base, '/api/suppress', { emails: 'two@example.com', reason: 'unsubscribe' });
 
-  const started = await post(base, '/api/send', {
-    csv: customCsv, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'rep-2026', delay: 0, confirm: true,
+  const started = await reviewedSend(base, {
+    csv: customCsv, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'rep-2026', delay: 0,
   });
   assert.equal(started.status, 202);
   const evText = await (await fetch(`${base}/api/jobs/${started.data.jobId}/events`)).text();

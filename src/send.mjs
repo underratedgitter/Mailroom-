@@ -179,7 +179,17 @@ console.log(`  password  ${cfg.pass ? `${cfg.pass.slice(0, 2)}${'•'.repeat(8)}
 console.log(`  recipients ${recipients.length}${alreadySentCount ? ` (${alreadySentCount} already sent, will skip)` : ''}`);
 console.log(`  delay     ${delayMs}ms between sends`);
 console.log(`  ceiling   ${limits.perHour ? `${limits.perHour} messages/hour` : 'no hourly limit'}${limits.perDomainPerHour ? `, ${limits.perDomainPerHour} per domain` : ''}${limits.perDay ? `, ${limits.perDay}/day` : ''}`);
-const held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email)).length;
+let held;
+try {
+  // A cold install may not have a default data directory yet. A custom path
+  // must already be available so a missing mount cannot look like an empty list.
+  if (values['suppression-file'] === undefined && !process.env.SUPPRESSION_FILE) {
+    mkdirSync(dirname(suppressionPath), { recursive: true });
+  }
+  held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email)).length;
+} catch (err) {
+  die(errMsg(err));
+}
 if (held) console.log(`  suppressed ${held} (will skip)`);
 if (campaignId) console.log(`  campaign  ${campaignId}`);
 
@@ -250,7 +260,14 @@ if (values.dump) {
 
 // ── Test mode: one rendered message to a single address ──────────────
 if (values.test) {
-  if (isSuppressed(suppressionPath, values.test)) {
+  let suppressed;
+  try {
+    suppressed = isSuppressed(suppressionPath, values.test);
+  } catch (err) {
+    mailer.close();
+    die(errMsg(err));
+  }
+  if (suppressed) {
     mailer.close();
     die(`${values.test} is on the suppression list`);
   }

@@ -34,7 +34,7 @@ const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', '
 
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
-/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[] }} ConfigProblemsOptions */
+/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
 /** @typedef {Record<string, string | undefined>} ConfigValues */
 /** @typedef {{ host: string, port: number | string, secure?: boolean, user: string, pass: string, from: string, replyTo: string, unsubscribeUrl: string, publicUrl?: string, maxPerHour: string, maxPerDomainPerHour?: string, maxPerDay?: string }} SmtpFileInput */
 
@@ -268,11 +268,13 @@ function templatesProblem(dir) {
 
 /**
  * @param {WritableDir} dir
+ * @param {boolean} createDirectories
  * @returns {string | null}
  */
-function writableProblem({ label, path }) {
+function writableProblem({ label, path }, createDirectories) {
   try {
-    mkdirSync(path, { recursive: true });
+    if (createDirectories) mkdirSync(path, { recursive: true });
+    if (!statSync(path).isDirectory()) throw new Error('Expected a directory');
     accessSync(path, constants.W_OK | constants.X_OK);
     return null;
   } catch (err) {
@@ -288,7 +290,7 @@ function writableProblem({ label, path }) {
  * @param {ConfigProblemsOptions} [options]
  * @returns {string[]}
  */
-export function configProblems(env = process.env, { templatesDir, writableDirs = [] } = {}) {
+export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true } = {}) {
   /** @type {(string | null)[]} */
   const problems = [
     portProblem(env, 'GUI_PORT', 0, ' (set it with --port or GUI_PORT)'),
@@ -299,7 +301,7 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
     wholeProblem(env, 'SEND_LOG_KEEP', 1),
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
-  for (const dir of writableDirs) problems.push(writableProblem(dir));
+  for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));
   return problems.filter(isProblem);
 }
 

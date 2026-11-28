@@ -188,7 +188,11 @@ export async function api(path, body) {
   }
   let data = {};
   try { data = await res.json(); } catch { /* empty body */ }
-  if (!res.ok) throw new Error(data.error || 'Request failed (' + res.status + ')');
+  if (!res.ok) {
+    const error = new Error(data?.error || 'Request failed (' + res.status + ')');
+    if (typeof data?.field === 'string') throw Object.assign(error, { field: data.field });
+    throw error;
+  }
   return data;
 }
 

@@ -128,7 +128,9 @@ export async function refreshPreview({ resetIndex = false } = {}) {
 
   const seq = ++state.previewSeq;
   try {
-    const data = await api('/api/preview', body({ index: state.index }));
+    const draft = body({ index: state.index });
+    const proof = Boolean(state.tested && state.tested.draft === JSON.stringify(draft));
+    const data = await api('/api/preview', { ...draft, proof });
     if (seq === state.previewSeq) applyPreview(data);
   } catch (err) {
     if (seq === state.previewSeq) clearProof('Preview unavailable', err.message);
@@ -181,10 +183,14 @@ export function initCompose() {
     refreshPreview({ resetIndex: true });
     if (state.composeTab === 'studio') hooks.loadStudioTemplate({ force: true });
   });
-  ui.subject.addEventListener('input', debounce(() => {
+  const refreshForSubject = debounce(() => {
     store.set('subject', ui.subject.value);
     refreshPreview();
-  }, 420));
+  }, 420);
+  ui.subject.addEventListener('input', () => {
+    renderDraft();
+    refreshForSubject();
+  });
   const refreshForCampaign = debounce(() => { refreshPreview(); hooks.loadRoster(); }, 450);
   ui.campaign.addEventListener('input', () => {
     store.set('campaign', ui.campaign.value);

@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
+import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const TEMPLATE = 'templates/bcci-connect.html';
@@ -122,7 +122,7 @@ test('preview and send honour the suppression list, and the message is bulk-comp
   assert.equal(preview.data.suppressed, 1);
   assert.equal(preview.data.willSend, 3);
 
-  const started = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'sup', delay: 0, confirm: true });
+  const started = await reviewedSend(base, { csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'sup', delay: 0 });
   assert.equal(started.status, 202);
   await until(() => sink.messages.length >= 3);
   await wait(300);
@@ -172,7 +172,7 @@ test('the test send refuses a suppressed address', async (t) => {
 test('unusable compliance settings are refused with a clear message before anything is sent', async (t) => {
   const sink = await startSmtpSink();
   t.after(() => sink.close());
-  const body = { csv: CSV, html: TEMPLATE, subject: 'Hi', campaign: 'bad', delay: 0, confirm: true };
+  const body = { csv: CSV, html: TEMPLATE, subject: 'Hi', campaign: 'bad', delay: 0 };
 
   for (const [env, pattern] of [
     [{ MAX_PER_HOUR: 'lots' }, /MAX_PER_HOUR must be a whole number/],
@@ -182,7 +182,7 @@ test('unusable compliance settings are refused with a clear message before anyth
   ]) {
     const server = await startServer({ env: { ...smtpEnv(sink), ...env } });
     try {
-      const res = await post(server.base, '/api/send', body);
+      const res = await reviewedSend(server.base, body);
       assert.equal(res.status, 400);
       assert.match(res.data.error, pattern);
     } finally {

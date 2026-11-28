@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +60,90 @@ test('a scheduled campaign fires when its time arrives', async (t) => {
   const log = readFileSync(join(server.workDir, 'sent.jsonl'), 'utf8').trim().split('\n');
   assert.equal(log.length, 4);
   assert.ok(log.every((line) => JSON.parse(line).campaign === 'scheduled-test'));
+});
+
+test('an unreadable schedule degrades readiness and preserves its contents', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-corrupt-schedule-'));
+  const schedulePath = join(dir, 'schedule.json');
+  const corrupt = '{"partial":';
+  writeFileSync(schedulePath, corrupt);
+  const server = await startServer({ dir, cwd: dir, env: { ...FAST, MAILROOM_PAUSE_SCHEDULER: '0' } });
+  t.after(() => server.stop());
+
+  assert.equal((await get(server.base, '/api/ready')).status, 503);
+  assert.equal((await get(server.base, '/api/schedule')).status, 503);
+  const creation = await post(server.base, '/api/schedule', scheduleBody({ at: new Date(Date.now() + 60_000).toISOString() }));
+  assert.equal(creation.status, 503);
+  assert.equal(readFileSync(schedulePath, 'utf8'), corrupt);
+
+  writeFileSync(schedulePath, '[]');
+  assert.equal((await get(server.base, '/api/ready')).status, 200);
+
+  const missingTarget = join(dir, 'missing', 'schedule.json');
+  rmSync(schedulePath);
+  symlinkSync(missingTarget, schedulePath);
+  assert.equal((await get(server.base, '/api/ready')).status, 503);
+  assert.equal((await post(server.base, '/api/schedule', scheduleBody({ at: new Date(Date.now() + 60_000).toISOString() }))).status, 503);
+  assert.equal(readlinkSync(schedulePath), missingTarget);
+});
+
+test('a restored due campaign stays paused until the service restarts with scheduling enabled', async (t) => {
+  const sink = await startSmtpSink();
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-paused-restore-'));
+  t.after(async () => { await sink.close(); rmSync(dir, { recursive: true, force: true }); });
+  const entry = {
+    id: randomUUID(),
+    at: new Date(Date.now() - 1000).toISOString(),
+    campaign: 'restored-campaign',
+    subject: 'Restored campaign',
+    template: TEMPLATE,
+    delay: 0,
+    recipients: [{ email: 'restored@example.test', name: 'Restored', company: '' }],
+    status: 'pending',
+  };
+  const interrupted = {
+    ...entry,
+    id: randomUUID(),
+    at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    campaign: 'restored-interruption',
+    status: 'sending',
+  };
+  const original = JSON.stringify([entry, interrupted]);
+  writeFileSync(join(dir, 'schedule.json'), original);
+  const env = { ...FAST, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'desk@local.test' };
+  const paused = await startServer({ dir, cwd: dir, env: { ...env, MAILROOM_PAUSE_SCHEDULER: '1' } });
+  t.after(() => paused.stop({ keepData: true }));
+  const readiness = await get(paused.base, '/api/ready');
+  assert.equal(readiness.status, 200);
+  assert.equal(readiness.data.schedulerPaused, true);
+  assert.equal((await get(paused.base, '/api/schedule')).data.paused, true);
+  assert.equal((await post(paused.base, `/api/schedule/${entry.id}/run`, {})).status, 409);
+  await wait(350);
+  assert.equal(sink.messages.length, 0);
+  const queue = (await get(paused.base, '/api/schedule')).data.entries;
+  assert.equal(queue.find((item) => item.id === entry.id).status, 'pending');
+  assert.equal(queue.find((item) => item.id === interrupted.id).status, 'sending');
+  assert.equal(readFileSync(join(dir, 'schedule.json'), 'utf8'), original);
+  await paused.stop({ keepData: true });
+
+  const resumed = await startServer({ dir, cwd: dir, env: { ...env, MAILROOM_PAUSE_SCHEDULER: '0' } });
+  t.after(() => resumed.stop({ keepData: true }));
+  const done = await waitForStatus(resumed.base, entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'sent', done.error || '');
+  const recovered = await waitForStatus(resumed.base, interrupted.id, ['sent', 'failed']);
+  assert.equal(recovered.status, 'sent', recovered.error || '');
+  assert.equal(sink.messages.length, 2);
+});
+
+test('readiness checks the suppression file even when its directory is writable', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-suppression-ready-'));
+  const server = await startServer({ dir, cwd: dir });
+  t.after(() => server.stop());
+  assert.equal((await get(server.base, '/api/ready')).status, 200);
+  mkdirSync(join(dir, 'suppressed.csv'));
+  const readiness = await get(server.base, '/api/ready');
+  assert.equal(readiness.status, 503);
+  assert.equal(readiness.data.checks.storage, false);
 });
 
 test('a schedule survives a restart', async (t) => {

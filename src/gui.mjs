@@ -23,7 +23,7 @@ import { errMsg, errCode, errStatus } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
 import { rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
-import { startScheduler, stopScheduler, isTicking, isSchedulerRunning } from './routes/schedule.mjs';
+import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy } from './routes/schedule.mjs';
 import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +34,7 @@ import {
   loadOrCreateUnsubscribeSecret,
   verifyUnsubscribeToken,
   addSuppressed,
+  isSuppressionStorageHealthy,
   resolveSmtpConfig,
   SIGNAL_EXIT,
   describeInterruption,
@@ -69,6 +70,7 @@ const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(STATE_ROOT, 'log
 // this late; later than that it is parked as "missed" for a human to decide.
 const GRACE_MS = Number(process.env.SCHEDULE_GRACE_MS || 30 * 60 * 1000);
 const TICK_MS = Number(process.env.SCHEDULER_INTERVAL_MS || 15000);
+const PAUSE_SCHEDULER = process.env.MAILROOM_PAUSE_SCHEDULER === '1';
 
 const PORT = Number(process.env.GUI_PORT || 4173);
 const HOST = process.env.GUI_HOST || '127.0.0.1';
@@ -431,15 +433,16 @@ async function route(req, res) {
   // Readiness check: unauthenticated (returns only booleans & version) so
   // orchestrators stop routing traffic during shutdown or storage failures.
   if (req.method === 'GET' && pathname === '/api/ready') {
-    const problems = configProblems(process.env, configPaths);
+    const problems = configProblems(process.env, { ...configPaths, createDirectories: false });
+    const schedulerPaused = isSchedulerPaused();
     const checks = {
       templates: !problems.some((p) => /template/i.test(p)),
       logs: !problems.some((p) => /(?:log|schedule) folder/i.test(p)),
-      storage: !problems.some((p) => /(?:recipients|suppression) folder/i.test(p)),
-      scheduler: isSchedulerRunning() && !shuttingDown,
+      storage: !problems.some((p) => /(?:recipients|suppression) folder/i.test(p)) && isSuppressionStorageHealthy(SUPPRESSION_PATH),
+      scheduler: !shuttingDown && (schedulerPaused || isSchedulerRunning()) && isScheduleStorageHealthy(serverState),
     };
-    const ready = !shuttingDown && problems.length === 0 && checks.scheduler;
-    return json(res, ready ? 200 : 503, { ok: ready, ready, version: APP_VERSION, checks });
+    const ready = problems.length === 0 && checks.storage && checks.scheduler;
+    return json(res, ready ? 200 : 503, { ok: ready, ready, version: APP_VERSION, checks, schedulerPaused });
   }
 
   // Signed public unsubscribe endpoint (RFC 8058 one-click POST & scanner-safe GET form).
@@ -473,7 +476,7 @@ async function route(req, res) {
         actionPath: pathname,
       });
     }
-    addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe');
+    addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false });
     return renderUnsubscribePage(res, 200, {
       title: 'Unsubscribed — Mailroom',
       heading: 'You have been unsubscribed',
@@ -587,6 +590,8 @@ function prepareServer(host) {
 /** Check startup without listening, contacting SMTP, or generating signing keys. */
 export function checkServerSetup() {
   prepareServer(HOST);
+  if (!isSuppressionStorageHealthy(SUPPRESSION_PATH)) throw new Error(`Cannot read the suppression list ${SUPPRESSION_PATH}`);
+  if (!isScheduleStorageHealthy(serverState)) throw new Error(`Cannot read the schedule ${SCHEDULE_PATH}`);
   createServer();
   return { stateRoot: STATE_ROOT, smtpConfigured: resolveSmtpConfig().configured };
 }
@@ -609,7 +614,7 @@ export function startServer({ port = PORT, host = HOST } = {}) {
   started = new Promise((resolveListen) => {
     activeServer.listen(port, host, () => {
       activeServer.off('error', onListenError);
-      startScheduler(serverState);
+      startScheduler(serverState, { paused: PAUSE_SCHEDULER });
       resolveListen(activeServer.address());
     });
   });

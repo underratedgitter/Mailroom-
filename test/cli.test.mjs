@@ -18,6 +18,7 @@ function runPreview(extraArgs, env = {}) {
   try {
     writeFileSync(join(dir, 'r.csv'), 'email,name\na@example.com,Ann\nb@example.com,Bob\n');
     writeFileSync(join(dir, 't.html'), '<p>{{name}}</p>');
+    mkdirSync(join(dir, 'data'));
     return spawnSync(process.execPath, [
       SEND, '--csv', 'r.csv', '--html', 't.html', '--subject', 'Hi', ...extraArgs,
     ], {
@@ -88,6 +89,7 @@ async function runCli(args, { env = {}, files = {}, collect = [] } = {}) {
   try {
     writeFileSync(join(dir, 'r.csv'), 'email,name\na@example.com,Ann\nb@example.com,Bob\nc@example.com,Cy\n');
     writeFileSync(join(dir, 't.html'), '<p>Hi {{name}}</p>');
+    mkdirSync(join(dir, 'data'));
     for (const [name, text] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
       writeFileSync(join(dir, name), text);
@@ -110,6 +112,17 @@ async function runCli(args, { env = {}, files = {}, collect = [] } = {}) {
 
 const SEND_ARGS = ['--csv', 'r.csv', '--html', 't.html', '--subject', 'Hi', '--delay', '0'];
 const smtpEnv = (sink) => ({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'Desk <desk@news.example.org>' });
+
+test('CLI refuses to send when its configured suppression directory is missing', async (t) => {
+  const sink = await startSmtpSink();
+  t.after(() => sink.close());
+  const res = await runCli([...SEND_ARGS, '--send'], {
+    env: { ...smtpEnv(sink), SUPPRESSION_FILE: 'missing/suppressed.csv' },
+  });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Cannot read the suppression list/);
+  assert.equal(sink.connectionCount(), 0);
+});
 
 test('--suppress adds addresses to the suppression list without needing a campaign', async () => {
   const res = await runCli(['--suppress', 'Gone@Example.com, b@example.com'], { collect: ['data/suppressed.csv'] });

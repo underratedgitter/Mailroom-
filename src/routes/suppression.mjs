@@ -54,7 +54,7 @@ export const routes = [
       const emails = suppressionInput(body.emails);
       if (!emails) return fail(400, 'emails must be a string or an array of strings');
       if (!emails.length) return fail(400, 'Give at least one address to suppress');
-      const result = addSuppressed(state.suppressionPath, emails, typeof body.reason === 'string' ? body.reason : 'manual');
+      const result = addSuppressed(state.suppressionPath, emails, typeof body.reason === 'string' ? body.reason : 'manual', { createParent: false });
       if (!result.added.length && !result.already.length) {
         return fail(400, `Not an email address: ${result.invalid.join(', ')}`);
       }

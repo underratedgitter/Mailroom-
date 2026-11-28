@@ -52,19 +52,27 @@ function setTestResult(text, kind = '') {
 async function sendTest() {
   const to = ui.testTo.value.trim();
   if (!to) { ui.testTo.focus(); setTestResult('Enter an address for the test message.', 'bad'); return; }
-  if (state.sending) return;
+  if (state.sending || ui.testBtn.disabled) return;
 
+  const index = state.index;
+  const draft = body({ index });
+  state.tested = false;
+  renderDraft();
   ui.testBtn.disabled = true;
   ui.testBtn.textContent = 'Sending test…';
   setTestResult('Sending…');
   try {
-    const data = await api('/api/test', body({ to, index: state.index }));
+    const data = await api('/api/test', { ...draft, to });
     if (data.ok) {
-      state.tested = true;
-      setTestResult('Test delivered to ' + to + ' (' + plural(data.inline, 'inline image') + ').', 'ok');
-      toast('Test delivered to ' + to, 'ok');
+      state.tested = { revision: data.revision, draft: JSON.stringify(draft), to };
+      setTestResult('SMTP accepted the test to ' + to + ' (' + plural(data.inline, 'inline image') + '). Check your inbox.', 'ok');
+      toast('SMTP accepted the test. Check your inbox.', 'ok');
       setConn('ok');
-      renderDraft();
+      await refreshPreview();
+    } else if (data.uncertain) {
+      const message = 'SMTP did not confirm the test. Check your inbox before trying again.';
+      setTestResult(message, 'bad');
+      toast(message, 'bad');
     } else {
       setTestResult(data.error || 'The test message was not sent.', 'bad');
       toast(data.error || 'The test message was not sent.', 'bad');
@@ -172,42 +180,71 @@ export function unlockControls() {
   renderDraft();
 }
 
+let preparingReview = false;
+
 async function startSend() {
-  const p = state.lastPreview;
-  if (!p || state.sending) return;
-
-  const total = p.willSend * currentDelay();
-  const details = h('dl', { class: 'facts' },
-    h('div', {}, h('dt', {}, 'From'), h('dd', {}, state.smtp.from)),
-    h('div', {}, h('dt', {}, 'Subject'), h('dd', {}, p.subject)),
-    h('div', {}, h('dt', {}, 'Campaign'), h('dd', {}, ui.campaign.value.trim() || 'No campaign name')),
-    h('div', {}, h('dt', {}, 'Starts with'), h('dd', {}, p.to)),
-    h('div', {}, h('dt', {}, 'Takes about'), h('dd', {}, formatDuration(total))));
-  const held = [
-    p.skipped ? p.skipped + ' already logged for this campaign' : null,
-    p.suppressed ? p.suppressed + ' on the suppression list' : null,
-  ].filter(Boolean);
-
-  const ok = await confirmDialog({
-    title: 'Send this campaign for real?',
-    body: [
-      h('p', { class: 'dialog__count' }, h('strong', {}, String(p.willSend)), p.willSend === 1 ? 'recipient will get this message' : 'recipients will get this message'),
-      details,
-      h('p', { class: 'muted' }, held.length ? held.join(' and ') + ' will be skipped.' : 'Every recipient in this selection will receive it.'),
-    ],
-    confirmLabel: 'Send ' + plural(p.willSend, 'message') + ' now',
-    danger: true,
-    check: 'I understand these messages go out immediately to real inboxes.',
-  });
-  if (!ok) return;
-
-  lockControls();
+  if (state.sending || preparingReview) return;
+  preparingReview = true;
+  const payload = () => body({ delay: currentDelay() });
+  const draft = payload();
+  const original = JSON.stringify(draft);
   try {
-    const data = await api('/api/send', body({ confirm: true, delay: currentDelay() }));
-    listen(data.jobId);
+    const review = await api('/api/preview', { ...draft, review: true });
+    if (!review.willSend) {
+      toast('No eligible recipients remain in this campaign.', 'bad');
+      await refreshPreview();
+      return;
+    }
+    if (JSON.stringify(payload()) !== original || state.sending) {
+      toast('The draft changed while preparing the review. Review it again.', 'bad');
+      return;
+    }
+    const total = review.willSend * draft.delay;
+    const details = h('dl', { class: 'facts' },
+      h('div', {}, h('dt', {}, 'From'), h('dd', {}, review.from)),
+      h('div', {}, h('dt', {}, 'Subject of first message'), h('dd', {}, review.subject)),
+      h('div', {}, h('dt', {}, 'Campaign'), h('dd', {}, review.campaign || 'No campaign name')),
+      h('div', {}, h('dt', {}, 'Starts with'), h('dd', {}, review.firstTo)),
+      h('div', {}, h('dt', {}, 'Time at the selected delay'), h('dd', {}, formatDuration(total))));
+    const held = [
+      review.skipped ? review.skipped + ' already sent' : null,
+      review.suppressed ? review.suppressed + ' on the suppression list' : null,
+      review.uncertain ? review.uncertain + ' previously unconfirmed' : null,
+    ].filter(Boolean);
+    const missing = review.placeholders.filter((field) => field.status === 'missing').map((field) => '{{' + field.name + '}}');
+    const warnings = [...review.warnings.map((warning) => warning.message)];
+    if (missing.length) warnings.push('Missing merge fields will be blank: ' + missing.join(', '));
+    const ok = await confirmDialog({
+      title: 'Send this campaign for real?',
+      body: [
+        h('p', { class: 'dialog__count' }, h('strong', {}, String(review.willSend)), review.willSend === 1 ? ' recipient is eligible' : ' recipients are eligible'),
+        details,
+        held.length ? h('p', { class: 'muted' }, 'Held back: ' + held.join(', ') + '.') : null,
+        warnings.length ? h('ul', {}, warnings.map((warning) => h('li', {}, warning))) : null,
+      ].filter(Boolean),
+      confirmLabel: 'Send to ' + plural(review.willSend, 'recipient'),
+      danger: true,
+      check: 'I understand that Mailroom will begin sending immediately.',
+    });
+    if (!ok || state.sending) return;
+    if (JSON.stringify(payload()) !== original) {
+      toast('The draft changed after review. Review it again.', 'bad');
+      return;
+    }
+
+    lockControls();
+    try {
+      const data = await api('/api/send', { ...draft, confirm: true, reviewId: review.reviewId });
+      listen(data.jobId);
+    } catch (err) {
+      unlockControls();
+      throw err;
+    }
   } catch (err) {
-    unlockControls();
     toast(err.message, 'bad');
+    await refreshPreview();
+  } finally {
+    preparingReview = false;
   }
 }
 
@@ -345,7 +382,10 @@ export function initSend() {
   ui.verifyBtn2.addEventListener('click', verify);
   ui.sendBtn.addEventListener('click', startSend);
   ui.testBtn.addEventListener('click', sendTest);
-  ui.testTo.addEventListener('input', () => store.set('test', ui.testTo.value));
+  ui.testTo.addEventListener('input', () => {
+    store.set('test', ui.testTo.value);
+    renderDraft();
+  });
   ui.testTo.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); sendTest(); }
   });

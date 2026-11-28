@@ -1,7 +1,6 @@
 // Authenticated bounce & spam-complaint webhook receiver (/api/webhooks/bounces).
-// Accepts Mailroom events as well as AWS SES, Postmark, and Resend payloads,
-// suppressing permanent hard bounces and complaints immediately while ignoring
-// transient soft bounces.
+// Accepts Mailroom, AWS SES, Postmark, Resend and SendGrid payloads.
+// Only confirmed permanent bounces and complaints update suppression.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { addSuppressed, emailRe, loadSuppressed } from '../lib/core.mjs';
@@ -47,50 +46,98 @@ function emailList(value) {
   return emailRe.test(trimmed) ? [trimmed] : [];
 }
 
-/**
- * Classifies one webhook event into hard-bounce suppressions, complaints, or ignored soft bounces.
- * @param {unknown} raw
- * @returns {{ hardBounces: string[], complaints: string[], softCount: number }}
- */
-function extractSignals(raw) {
-  const hardBounces = /** @type {string[]} */ ([]);
-  const complaints = /** @type {string[]} */ ([]);
-  let softCount = 0;
-  if (!raw || typeof raw !== 'object') return { hardBounces, complaints, softCount };
+/** @typedef {'hard' | 'soft' | 'unknown'} BounceKind */
+/** @typedef {{ kind: BounceKind | 'complaint', addresses: string[] }} WebhookSignal */
 
-  const ev = /** @type {Record<string, unknown>} */ (raw);
+/** @param {unknown} value */
+function record(value) {
+  return value && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {};
+}
 
-  // Direct AWS SES notification shape
-  const sesType = String(ev.notificationType || ev.eventType || '').toLowerCase();
-  if (sesType === 'bounce' && ev.bounce && typeof ev.bounce === 'object') {
-    const bounce = /** @type {Record<string, unknown>} */ (ev.bounce);
-    const kind = String(bounce.bounceType || '').toLowerCase();
-    const list = emailList(bounce.bouncedRecipients);
-    if (kind === 'permanent' || kind === '') hardBounces.push(...list);
-    else softCount += list.length || 1;
-    return { hardBounces, complaints, softCount };
+/** @param {unknown} value */
+function label(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/** @param {unknown} value @returns {BounceKind} */
+function bounceKind(value) {
+  switch (label(value)) {
+    case 'hard-bounce':
+    case 'hard_bounce':
+    case 'hardbounce':
+    case 'permanent': return 'hard';
+    case 'soft-bounce':
+    case 'soft_bounce':
+    case 'softbounce':
+    case 'transient': return 'soft';
+    default: return 'unknown';
   }
-  if (sesType === 'complaint' && ev.complaint && typeof ev.complaint === 'object') {
-    const complaint = /** @type {Record<string, unknown>} */ (ev.complaint);
-    complaints.push(...emailList(complaint.complainedRecipients));
-    return { hardBounces, complaints, softCount };
+}
+
+/** @param {BounceKind[]} kinds @returns {BounceKind} */
+function agreeOnBounce(kinds) {
+  const first = kinds[0] ?? 'unknown';
+  return kinds.every((kind) => kind === first) ? first : 'unknown';
+}
+
+/** @param {Record<string, unknown>} event @returns {BounceKind} */
+function postmarkBounce(event) {
+  const type = label(event.Type);
+  if (event.TypeCode === undefined) return bounceKind(type);
+
+  const code = typeof event.TypeCode === 'string' ? event.TypeCode.trim() : event.TypeCode;
+  const fromCode = code === 1 || code === '1' ? 'hard'
+    : code === 2 || code === '2' || code === 4096 || code === '4096' ? 'soft'
+      : 'unknown';
+  return !type || bounceKind(type) === fromCode ? fromCode : 'unknown';
+}
+
+/** @param {unknown} raw @returns {WebhookSignal} */
+function extractSignal(raw) {
+  const ev = record(raw);
+  const sesType = label(ev.notificationType ?? ev.eventType);
+  if (sesType === 'bounce') {
+    const bounce = record(ev.bounce);
+    return { kind: bounceKind(bounce.bounceType), addresses: emailList(bounce.bouncedRecipients) };
+  }
+  if (sesType === 'complaint') {
+    return { kind: 'complaint', addresses: emailList(record(ev.complaint).complainedRecipients) };
+  }
+  if (sesType) return { kind: 'unknown', addresses: [] };
+
+  const data = record(ev.data);
+  const addresses = emailList(ev.emails ?? ev.email ?? ev.Email ?? ev.recipient ?? ev.recipients ?? data.to ?? data.email);
+  const postmarkType = label(ev.RecordType);
+  if (postmarkType === 'bounce') return { kind: postmarkBounce(ev), addresses };
+  if (postmarkType === 'spamcomplaint') return { kind: 'complaint', addresses };
+  if (postmarkType) return { kind: 'unknown', addresses };
+
+  const event = label(ev.event);
+  const type = label(ev.type ?? ev.Type);
+  const name = type || event;
+  if (['complaint', 'spam-complaint', 'spamcomplaint', 'spamreport', 'spam report', 'email.complained'].includes(name)) {
+    return { kind: 'complaint', addresses };
   }
 
-  // Direct Mailroom / Postmark / Resend / SendGrid shapes
-  const type = String(ev.type || ev.Type || ev.event || '').toLowerCase();
-  const data = ev.data && typeof ev.data === 'object' ? /** @type {Record<string, unknown>} */ (ev.data) : {};
-  const list = emailList(ev.emails ?? ev.email ?? ev.Email ?? ev.recipient ?? ev.recipients ?? data.to ?? data.email ?? []);
+  if (name === 'email.bounced') {
+    const nested = record(data.bounce).type;
+    const kinds = [nested, ev.bounceType].filter((value) => value !== undefined).map(bounceKind);
+    return { kind: agreeOnBounce(kinds), addresses };
+  }
+  if (event === 'bounce' && type === 'bounce') return { kind: 'hard', addresses };
+  if ((event === 'bounce' && type === 'blocked') || event === 'deferred') return { kind: 'soft', addresses };
+  if (event === 'dropped') return { kind: 'unknown', addresses };
 
-  if (type.includes('complaint') || type === 'spamreport' || type === 'email.complained') {
-    complaints.push(...list);
-  } else if (type === 'soft-bounce' || type === 'softbounce' || ev.permanent === false || ev.RecordType === 'Bounce' && String(ev.Type) === 'SoftBounce') {
-    softCount += list.length || 1;
-  } else if (type.includes('bounce') || type === 'dropped' || type === 'email.bounced') {
-    if (ev.bounceType && String(ev.bounceType).toLowerCase() === 'transient') softCount += list.length || 1;
-    else hardBounces.push(...list);
+  const kind = bounceKind(name);
+  if (name === 'bounce' || kind !== 'unknown') {
+    /** @type {BounceKind[]} */
+    const kinds = kind === 'unknown' ? [] : [kind];
+    if (ev.bounceType !== undefined) kinds.push(bounceKind(ev.bounceType));
+    if (typeof ev.permanent === 'boolean') kinds.push(ev.permanent ? 'hard' : 'soft');
+    return { kind: agreeOnBounce(kinds), addresses };
   }
 
-  return { hardBounces, complaints, softCount };
+  return { kind: 'unknown', addresses };
 }
 
 /** @type {RouteDef[]} */
@@ -136,21 +183,28 @@ export const routes = [
       /** @type {string[]} */
       const complaints = [];
       let ignoredSoft = 0;
+      let ignoredUnknown = 0;
       for (const item of items) {
-        const signals = extractSignals(item);
-        hardBounces.push(...signals.hardBounces);
-        complaints.push(...signals.complaints);
-        ignoredSoft += signals.softCount;
+        const signal = extractSignal(item);
+        if (signal.kind === 'soft') ignoredSoft += signal.addresses.length || 1;
+        else if (!signal.addresses.length || signal.kind === 'unknown') ignoredUnknown++;
+        else if (signal.kind === 'hard') hardBounces.push(...signal.addresses);
+        else complaints.push(...signal.addresses);
       }
 
-      const bounceRes = hardBounces.length ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce') : { added: [], already: [], invalid: [] };
-      const complaintRes = complaints.length ? addSuppressed(state.suppressionPath, complaints, 'complaint') : { added: [], already: [], invalid: [] };
+      const bounceRes = hardBounces.length
+        ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce', { createParent: false })
+        : { added: [], already: [] };
+      const complaintRes = complaints.length
+        ? addSuppressed(state.suppressionPath, complaints, 'complaint', { createParent: false })
+        : { added: [], already: [] };
 
       return json(200, {
         ok: true,
         added: [...new Set([...bounceRes.added, ...complaintRes.added])],
         already: [...new Set([...bounceRes.already, ...complaintRes.already])],
         ignoredSoft,
+        ignoredUnknown,
         count: loadSuppressed(state.suppressionPath).size,
       });
     },

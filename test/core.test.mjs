@@ -801,6 +801,48 @@ test('a second campaign on the same send log is refused while the first runs, an
   }
 });
 
+test('a campaign refreshes an explicit sent snapshot from the locked log', async (t) => {
+  const dir = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const mailer = { send: async ({ to }) => { delivered.push(to); return { success: true }; } };
+  const delivered = [];
+  const campaignId = 'locked-resume';
+  const alreadySent = new Set(['retained@example.test']);
+  const options = campaignOptions(dir, mailer, { campaignId, alreadySent });
+
+  await runCampaign(options);
+  const resumed = await runCampaign({
+    ...options, recipients: [recipient('a@b.co'), recipient('retained@example.test'), recipient('new@example.test')],
+  });
+
+  assert.deepEqual(delivered, ['a@b.co', 'new@example.test']);
+  assert.equal(resumed.skipped, 2);
+  assert.deepEqual([...alreadySent], ['retained@example.test']);
+});
+
+test('a suppression storage failure stops subsequent campaign deliveries', async (t) => {
+  const dir = workDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const suppressionDir = join(dir, 'data');
+  const suppressionPath = join(suppressionDir, 'suppressed.csv');
+  mkdirSync(suppressionDir);
+  writeFileSync(suppressionPath, 'email\nblocked@example.test\n');
+  const delivered = [];
+  const mailer = { send: async ({ to }) => {
+    delivered.push(to);
+    if (delivered.length === 1) {
+      renameSync(suppressionDir, join(dir, 'saved-data'));
+      writeFileSync(suppressionDir, 'storage unavailable');
+    }
+    return { success: true };
+  } };
+
+  await assert.rejects(runCampaign(campaignOptions(dir, mailer, {
+    suppressionPath, recipients: [recipient('first@example.test'), recipient('blocked@example.test')],
+  })), /Cannot read the suppression list/);
+  assert.deepEqual(delivered, ['first@example.test']);
+});
+
 test('a lock left by a process that is gone does not block a campaign', async () => {
   const dir = workDir();
   try {

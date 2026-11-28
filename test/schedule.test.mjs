@@ -62,6 +62,27 @@ test('a scheduled campaign fires when its time arrives', async (t) => {
   assert.ok(log.every((line) => JSON.parse(line).campaign === 'scheduled-test'));
 });
 
+test('zero startup grace still sends campaigns that become due while running', async (t) => {
+  const sink = await startSmtpSink();
+  t.after(() => sink.close());
+  const server = await startServer({
+    env: {
+      ...FAST, SCHEDULE_GRACE_MS: '0', SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(sink.port), EMAIL_FROM: 'Desk <desk@local.test>',
+    },
+  });
+  t.after(() => server.stop());
+  const at = new Date(Date.now() + 1500).toISOString();
+  const entries = await Promise.all(['online-first', 'online-second'].map(async campaign => {
+    const created = await post(server.base, '/api/schedule', scheduleBody({ at, campaign }));
+    assert.equal(created.status, 201);
+    return created.data.entry.id;
+  }));
+  const completed = await Promise.all(entries.map(id => waitForStatus(server.base, id, ['sent', 'missed', 'failed'])));
+  assert.deepEqual(completed.map(entry => entry.status), ['sent', 'sent']);
+  assert.equal(sink.messages.length, 8);
+});
+
 test('an unreadable schedule degrades readiness and preserves its contents', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mailroom-corrupt-schedule-'));
   const schedulePath = join(dir, 'schedule.json');

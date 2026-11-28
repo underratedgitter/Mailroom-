@@ -228,6 +228,7 @@ let schedulerTimer = null;
 let ticking = false;
 let schedulerPaused = false;
 let needsRecovery = false;
+let startupCutoff = -Infinity;
 
 export const isTicking = () => ticking;
 export const isSchedulerRunning = () => Boolean(schedulerTimer);
@@ -259,7 +260,7 @@ async function tick(state) {
     // send that was cut short is not "late": it started on time and the log
     // keeps it from mailing anyone twice, so it always carries on.
     for (const entry of list) {
-      if (entry.status === 'pending' && !entry.interrupted && Date.parse(entry.at) < now - state.graceMs) {
+      if (entry.status === 'pending' && !entry.interrupted && Date.parse(entry.at) < startupCutoff) {
         entry.status = 'missed';
         entry.error = 'The server was not running at the scheduled time';
         changed = true;
@@ -313,6 +314,7 @@ export function startScheduler(state, { paused = false } = {}) {
   schedulerPaused = paused;
   needsRecovery = true;
   if (schedulerPaused) return;
+  startupCutoff = Date.now() - state.graceMs;
   try {
     recoverIfNeeded(state);
   } catch (err) {

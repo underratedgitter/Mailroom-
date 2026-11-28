@@ -47,3 +47,19 @@ in these scenarios. The first keyboard run reused a page whose focus had
 already moved and received `Check connection` instead of `Skip to content`.
 Using a fresh page for the first-Tab check resolved the harness failure.
 Screen readers and browsers other than Chrome were outside this pass.
+
+## Scheduled sends across downtime
+
+Both campaigns became due with the Mailroom process stopped. After restart
+with a three-second grace window, Mailpit captured the recent campaign and
+Mailroom marked it `sent`. The older campaign became `missed` and Mailpit
+received no message for it. An initial harness run reused a signed-out session
+and received HTTP 401 (`Sign in required`). Signing in on each restart resolved
+that test setup error.
+
+With a zero grace window, the original code marked a campaign due while the
+process was running as `missed` and returned `The server was not running at the
+scheduled time`. The automated regression reproduced two missed sends. The
+scheduler now calculates the grace cutoff once per startup. The automated
+regression passed, and a repeat of the real SMTP run verified that the online
+campaign was delivered with zero grace, alongside the same restart behavior.

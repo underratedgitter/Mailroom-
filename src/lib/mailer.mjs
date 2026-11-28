@@ -181,10 +181,12 @@ export function previousUnsubscribeSecrets(env = process.env) {
  * @returns {string | null}
  */
 export function unsubscribeUrlIssue(url) {
-  if (url && !/^https:\/\/[^\s<>]+$/i.test(url)) {
+  if (!url) return null;
+  if (!/^https:\/\/[^\s<>]+$/i.test(url) || !URL.canParse(url)) {
     return 'UNSUBSCRIBE_URL must be an https:// URL with no spaces (RFC 8058 one-click needs HTTPS).';
   }
-  return null;
+  const { username, password } = new URL(url);
+  return username || password ? 'UNSUBSCRIBE_URL must not contain credentials.' : null;
 }
 
 /**
@@ -198,11 +200,11 @@ export function publicUrlIssue(url) {
     return 'MAILROOM_PUBLIC_URL must be an https:// URL with no spaces, query, or hash (RFC 8058 one-click needs HTTPS).';
   }
   try {
-    new URL(url);
+    const { username, password } = new URL(url);
+    return username || password ? 'MAILROOM_PUBLIC_URL must not contain credentials.' : null;
   } catch {
     return 'MAILROOM_PUBLIC_URL is not a valid https:// URL.';
   }
-  return null;
 }
 
 /**

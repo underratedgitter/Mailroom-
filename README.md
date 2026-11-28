@@ -69,8 +69,10 @@ uid 1000. Create the hash for `MAILROOM_PASSWORD_HASH` with:
 docker run --rm -it mailroom node src/lib/auth.mjs
 ```
 
-The container health check calls `/api/health`, which is open on purpose and
-returns only `ok` and the version.
+The standalone image uses unauthenticated `GET /api/health` to check that the
+server responds. The Compose service uses unauthenticated `GET /api/ready` to
+check storage and scheduler readiness as well. It returns HTTP 503 when the
+service is unready, and reports whether scheduling is intentionally paused.
 
 If TLS ends at a reverse proxy, keep the container on a private network and
 allow plain HTTP only for that hop:
@@ -251,7 +253,8 @@ and the send continues. Reopen it and the page re-attaches.
 
 API clients request a one-use review with `POST /api/preview` and
 `review: true`, then submit the same draft and delay to `POST /api/send` with
-`confirm: true` and the returned `reviewId`.
+`confirm: true` and the returned `reviewId`. Reviews expire after 10 minutes
+or when the service restarts. Request a new review after a rejection.
 
 **Schedule** — the **Schedule** page queues the same campaign for a later date
 and time (in your machine's time zone). The queue lives in `logs/schedule.json`,
@@ -398,8 +401,10 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |
 | `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
 | `DKIM_SELECTOR` | unset | Default DKIM selector tested by DNS pre-flight checks when none is entered |
-| `SUPPRESSION_FILE` | `data/suppressed.csv` | Suppression list location (CLI: `--suppression-file`); the default is in the install folder for the CLI and the browser alike |
+| `SUPPRESSION_FILE` | `data/suppressed.csv` under the state directory | Suppression list location shared by the CLI and browser unless overridden (CLI: `--suppression-file`) |
 | `SCHEDULE_FILE` | `logs/schedule.json` | Scheduled campaign queue file location |
+| `SCHEDULE_GRACE_MS` | `1800000` (30 minutes) | Startup catch-up window for overdue pending campaigns |
+| `SCHEDULER_INTERVAL_MS` | `15000` (15 seconds) | How often the running scheduler checks for due campaigns |
 | `MAILROOM_PAUSE_SCHEDULER` | unset | Set to `1` to prevent scheduled delivery while inspecting restored state |
 | `MAX_PER_HOUR` | `500` | Rolling messages-per-hour ceiling for all domains; `0` turns it off |
 | `MAX_PER_DOMAIN_PER_HOUR` | `0` (off) | Same, per recipient domain (e.g. `gmail.com`); a full domain pauses the run |
@@ -550,7 +555,7 @@ Supported SMTP environment variables:
 ## Security notes
 
 - Binds to `127.0.0.1` by default. A non-loopback bind requires
-  `MAILROOM_PASSWORD` along with either `MAILROOM_TLS_CERT` + `MAILROOM_TLS_KEY`
+  `MAILROOM_PASSWORD_HASH` or `MAILROOM_PASSWORD` along with either `MAILROOM_TLS_CERT` + `MAILROOM_TLS_KEY`
   or an explicit `MAILROOM_ALLOW_INSECURE=1` for a trusted TLS proxy; otherwise
   startup is refused before the port opens.
 - The GUI password is never compared in plaintext: it is checked as a salted
@@ -589,7 +594,8 @@ npm run lint        # ESLint check across all source and test files
 
 GitHub Actions runs syntax checks, type checking, lint, a runtime dependency
 audit and tests on Node 20, 22 and 24. The Node 24 job also checks a clean npm
-package install and starts the Compose service to verify readiness.
+package install, validates the Compose configuration and starts the service to
+verify readiness.
 
 The API tests boot the real server against an in-process SMTP sink, so no mail
 leaves the machine.
@@ -601,9 +607,10 @@ leaves the machine.
 - Mailroom does not poll mailboxes directly; late bounces or complaints arriving
   only by email require your provider or webhook forwarder to call
   `POST /api/webhooks/bounces` (or manual suppression).
-- Scheduled sends need the process to be alive at the due time; there is no
-  external cron or queue worker. Start it under `systemd`, Docker restart
-  policy, or `launchd` if the timing matters.
+- The Mailroom process runs the scheduler. On startup it sends campaigns
+  still within the grace window and marks older pending campaigns as missed
+  for manual review. Interrupted campaigns resume separately. Use `systemd`,
+  a Docker restart policy, or `launchd` to keep the process running.
 - HTTP one-click unsubscribes work automatically when `MAILROOM_PUBLIC_URL` is
   configured, and bounce/complaint webhooks update `data/suppressed.csv` via
   `POST /api/webhooks/bounces`; `mailto:` opt-outs must still be added manually.

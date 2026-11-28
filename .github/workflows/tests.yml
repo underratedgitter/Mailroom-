@@ -57,7 +57,14 @@ jobs:
           package_dir="$(mktemp -d)"
           npm pack --pack-destination "$package_dir"
           npm install --omit=dev --ignore-scripts --no-audit --no-fund --prefix "$package_dir/install" "$package_dir"/*.tgz
+          cd "$package_dir"
           MAILROOM_STATE_DIR="$package_dir/state" "$package_dir/install/node_modules/.bin/mailroom" --doctor
+
+      - name: Validate Compose configuration
+        if: matrix.node-version == '24'
+        env:
+          MAILROOM_PASSWORD: ci-smoke-test-password
+        run: docker compose --env-file /dev/null config --quiet
 
       - name: Smoke-test Compose startup
         if: matrix.node-version == '24'

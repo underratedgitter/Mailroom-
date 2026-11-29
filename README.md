@@ -17,7 +17,7 @@ between you and your recipients.
 
 ## Requirements
 
-- Node.js >= 20.6 (or Docker)
+Mailroom **2.1.0** requires Node.js 20.6 or later, or Docker.
 
 ## Quick start
 

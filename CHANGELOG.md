@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-11-29)
 
 - Immediate campaigns require a fresh one-use review of the draft, sender and eligible recipients.
 - Delivery refreshes send history under the lock and stops when suppression storage is unreadable.

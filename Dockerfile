@@ -1,6 +1,8 @@
 # Mailroom — self-hosted mail sender
 FROM node:22-alpine
 
+LABEL org.opencontainers.image.version="2.1.0"
+
 WORKDIR /app
 
 ENV NODE_ENV=production \

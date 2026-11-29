@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
-import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
+import { spawnSync } from 'node:child_process';
+import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const TEMPLATE = 'templates/bcci-connect.html';
@@ -24,6 +25,86 @@ test('a fresh install reports itself unconfigured', async (t) => {
 
   assert.equal((await get(server.base, '/')).status, 200);
   assert.equal((await get(server.base, '/favicon.svg')).status, 200);
+});
+
+test('an external state directory keeps setup, recipients, templates and suppression across restarts', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const stateDir = join(dir, 'state');
+  const alias = join(dir, 'alias');
+  symlinkSync(dir, alias, 'dir');
+  const env = {
+    HOME: dir, MAILROOM_STATE_DIR: join(alias, 'state'), MAILROOM_CONFIG: '', SEND_LOG: '', SCHEDULE_FILE: '', SUPPRESSION_FILE: '',
+  };
+  const server = await startServer({ env, cwd: dir });
+  t.after(server.stop);
+  assert.equal((await get(server.base, '/api/state')).data.setup.configPath, 'config.env');
+
+  const saved = await post(server.base, '/api/settings', {
+    host: '127.0.0.1', from: 'Team <team@example.test>', test: false,
+  });
+  assert.equal(saved.status, 200);
+  const recipients = await post(server.base, '/api/recipients', {
+    text: 'team@example.test', name: 'Team',
+  });
+  assert.equal(recipients.status, 201);
+  const template = await post(server.base, '/api/templates/save', {
+    name: 'Team notice', html: '<p>Team notice</p>',
+  });
+  assert.equal(template.status, 201);
+  assert.equal(template.data.path, 'templates/team-notice.html');
+  assert.equal((await post(server.base, '/api/suppress', { emails: ['team@example.test'] })).status, 200);
+  await server.stop();
+
+  const restarted = await startServer({ env, cwd: dir });
+  t.after(restarted.stop);
+  const { data } = await get(restarted.base, '/api/state');
+  assert.equal(data.setup.configPath, 'config.env');
+  assert.equal(data.smtp.from, 'Team <team@example.test>');
+  assert.equal(data.log.path, 'logs/sent.jsonl');
+  assert.equal(data.suppression.path, 'data/suppressed.csv');
+  assert.equal(data.suppression.count, 1);
+  assert.ok(data.csvs.some(({ path }) => path === recipients.data.path));
+  assert.ok(data.templates.some(({ path }) => path === template.data.path));
+  assert.ok(data.templates.some(({ path }) => path === TEMPLATE));
+  assert.ok(existsSync(join(stateDir, 'logs', '.unsubscribe-secret')));
+});
+
+test('readiness reports a blocked suppression directory', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-ready-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const suppressionDir = join(dir, 'suppression');
+  const server = await startServer({ env: { SUPPRESSION_FILE: join(suppressionDir, 'list.csv') } });
+  t.after(server.stop);
+  assert.equal((await get(server.base, '/api/ready')).data.checks.storage, true);
+
+  rmSync(suppressionDir, { recursive: true });
+  writeFileSync(suppressionDir, 'blocked');
+  const response = await get(server.base, '/api/ready');
+  assert.equal(response.status, 503);
+  assert.equal(response.data.checks.storage, false);
+  assert.equal(response.data.checks.logs, true);
+});
+
+test('the installed launcher can diagnose setup without starting the server', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-doctor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (overrides) => spawnSync(process.execPath, [join(ROOT, 'bin', 'mailroom.mjs'), '--doctor'], {
+    cwd: dir,
+    env: { MAILROOM_STATE_DIR: join(dir, 'state'), ...overrides },
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+  const valid = run({ SMTP_USER: 'check@example.test', SMTP_PASS: 'fixture-doctor-password' });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.stdout, /Setup checks passed/);
+  assert.match(valid.stdout, /SMTP settings are present/);
+  assert.doesNotMatch(valid.stdout + valid.stderr, /fixture-doctor-password/);
+  assert.equal(existsSync(join(dir, 'state', 'logs', '.unsubscribe-secret')), false);
+
+  const invalid = run({ GUI_HOST: '0.0.0.0' });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Refusing to serve Mailroom over plain HTTP/);
 });
 
 test('the API refuses path traversal and malformed input', async (t) => {
@@ -72,6 +153,12 @@ test('settings save accepts a local relay without credentials and still requires
   t.after(async () => { await server.stop(); await sink.close(); });
   const base = server.base;
 
+  const connection = await post(base, '/api/settings/test', {
+    host: '127.0.0.1', port: sink.port, secure: false, user: '', pass: '', from: '',
+  });
+  assert.equal(connection.status, 200);
+  assert.equal(connection.data.ok, true);
+
   const local = await post(base, '/api/settings', {
     host: '127.0.0.1', port: sink.port, secure: false, user: '', pass: '', from: 'Desk <desk@local.test>',
   });
@@ -82,12 +169,14 @@ test('settings save accepts a local relay without credentials and still requires
   assert.equal(local.data.smtp.passwordSet, false);
 
   const state = await get(base, '/api/state');
+  assert.equal(state.status, 200, JSON.stringify(state.data));
   assert.equal(state.data.setup.configured, true);
 
   // A relay on loopback still needs a From address, since there is no mailbox to fall back to.
   const noFrom = await post(base, '/api/settings', { host: 'localhost', port: sink.port, user: '', pass: '', from: '' });
   assert.equal(noFrom.status, 400);
   assert.match(noFrom.data.error, /From address/);
+  assert.equal(noFrom.data.field, 'from');
 
   // Any other host still needs both credentials.
   const noPass = await post(base, '/api/settings', { host: 'smtp.example.test', port: 587, user: 'desk@example.test', pass: '' });
@@ -96,6 +185,46 @@ test('settings save accepts a local relay without credentials and still requires
   const noUser = await post(base, '/api/settings', { host: 'smtp.example.test', port: 587, user: '', pass: 'x' });
   assert.equal(noUser.status, 400);
   assert.match(noUser.data.error, /Mailbox address is required/);
+});
+
+test('SMTP test and save give the same field errors without reusing another account password', async (t) => {
+  const server = await startServer({
+    env: { SMTP_HOST: '127.0.0.2', SMTP_PORT: '1', SMTP_USER: 'desk@example.test', SMTP_PASS: 'fixture-password' },
+  });
+  t.after(server.stop);
+  for (const path of ['/api/settings/test', '/api/settings']) {
+    for (const [fields, field, message] of [
+      [{ host: '' }, 'host', /SMTP host is required/],
+      [{ port: 65536 }, 'port', /SMTP port must be a whole number between 1 and 65535/],
+      [{ secure: 'maybe' }, 'secure', /Invalid TLS mode/],
+      [{ user: '' }, 'user', /Mailbox address is required/],
+      [{ host: '127.0.0.3', pass: '' }, 'pass', /password is required/],
+      [{ user: 'other@example.test', pass: '' }, 'pass', /password is required/],
+      [{ from: 'missing-domain' }, 'from', /full From address/],
+      [{ from: 'Desk <desk@example.test>\nmalformed' }, 'from', /line breaks/],
+    ]) {
+      const res = await post(server.base, path, { ...fields, test: false });
+      assert.equal(res.status, 400, JSON.stringify(res.data));
+      assert.match(res.data.error, message);
+      assert.equal(res.data.field, field);
+    }
+  }
+  for (const [field, value, message] of [
+    ['replyTo', 'missing-domain', /Reply-To/],
+    ['unsubscribeUrl', 'http://example.test/unsubscribe', /UNSUBSCRIBE_URL/],
+    ['publicUrl', 'http://example.test', /MAILROOM_PUBLIC_URL/],
+    ['maxPerHour', 'lots', /MAX_PER_HOUR/],
+    ['maxPerDomainPerHour', '-1', /MAX_PER_DOMAIN_PER_HOUR/],
+    ['maxPerDay', '1.5', /MAX_PER_DAY/],
+  ]) {
+    const res = await post(server.base, '/api/settings', { [field]: value, test: false });
+    assert.equal(res.status, 400, JSON.stringify(res.data));
+    assert.match(res.data.error, message);
+    assert.equal(res.data.field, field);
+  }
+  const saved = await post(server.base, '/api/settings', { pass: '', test: false });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.smtp.passwordSet, true);
 });
 
 test('setup saves SMTP settings, then preview, roster and send work', async (t) => {
@@ -145,15 +274,19 @@ test('setup saves SMTP settings, then preview, roster and send work', async (t) 
   const unconfirmed = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject: 'x' });
   assert.equal(unconfirmed.status, 400);
 
-  const started = await post(base, '/api/send', {
-    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0, confirm: true,
+  const concurrentDraft = { csv: CSV, html: TEMPLATE, subject: 'again', delay: 0 };
+  const concurrentReview = await post(base, '/api/preview', { ...concurrentDraft, review: true });
+  assert.equal(concurrentReview.status, 200);
+  assert.ok(concurrentReview.data.reviewId);
+  const started = await reviewedSend(base, {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0,
   });
   assert.equal(started.status, 202);
   assert.ok(started.data.jobId);
 
   // A second run while the first is in flight is refused.
   const concurrent = await post(base, '/api/send', {
-    csv: CSV, html: TEMPLATE, subject: 'again', delay: 0, confirm: true,
+    ...concurrentDraft, confirm: true, reviewId: concurrentReview.data.reviewId,
   });
   assert.equal(concurrent.status, 409);
 
@@ -248,7 +381,7 @@ test('a subject line reaches the recipient unescaped', async (t) => {
   const preview = await post(base, '/api/preview', { csv: CSV, html: TEMPLATE, subject });
   assert.equal(preview.data.subject, 'Save 20% & more for Director');
 
-  const started = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject, campaign: 'subject-test', delay: 0, confirm: true });
+  const started = await reviewedSend(base, { csv: CSV, html: TEMPLATE, subject, campaign: 'subject-test', delay: 0 });
   assert.equal(started.status, 202);
   await wait(1500);
 
@@ -426,8 +559,8 @@ test('campaign reports and export generate formula-safe sent, failed, and unsent
   });
   await post(base, '/api/suppress', { emails: 'two@example.com', reason: 'unsubscribe' });
 
-  const started = await post(base, '/api/send', {
-    csv: customCsv, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'rep-2026', delay: 0, confirm: true,
+  const started = await reviewedSend(base, {
+    csv: customCsv, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'rep-2026', delay: 0,
   });
   assert.equal(started.status, 202);
   const evText = await (await fetch(`${base}/api/jobs/${started.data.jobId}/events`)).text();

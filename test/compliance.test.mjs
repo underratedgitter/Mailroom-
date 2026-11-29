@@ -175,6 +175,19 @@ test('environment settings reach the config, and a bad unsubscribe URL is report
   assert.match(configIssue({ from: 'desk', unsubscribeUrl: '' }), /EMAIL_FROM must be a full address/);
 });
 
+test('unsubscribe URL settings reject embedded credentials', () => {
+  const sender = { EMAIL_FROM: 'Desk <desk@news.example.org>' };
+  for (const [key, url] of [
+    ['MAILROOM_PUBLIC_URL', 'https://operator:placeholder@mail.example.org'],
+    ['UNSUBSCRIBE_URL', 'https://operator:placeholder@mail.example.org/u?email={email}'],
+  ]) {
+    assert.equal(
+      configIssue(resolveSmtpConfig({ ...sender, [key]: url })),
+      `${key} must not contain credentials.`,
+    );
+  }
+});
+
 // ── Message-ID and Date ─────────────────────────────────────────────
 test('each message gets a unique Message-ID on the sender domain and a valid Date', async () => {
   const sink = await startSmtpSink();

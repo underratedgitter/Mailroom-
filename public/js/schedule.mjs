@@ -80,14 +80,18 @@ async function submitSchedule(event) {
 }
 
 const QUEUE_LABEL = { pending: 'scheduled' };
+let queuePaused = false;
 
 export async function loadQueue() {
   try {
     const data = await api('/api/schedule');
     state.queue = data.entries || [];
+    queuePaused = data.paused === true;
     setText(ui.queueError, '');
     renderQueue();
-    setText(ui.scheduleGrace, data.graceMs
+    setText(ui.scheduleGrace, queuePaused
+      ? 'Scheduled delivery is paused. Restart Mailroom with scheduling enabled to resume.'
+      : data.graceMs
       ? 'If Mailroom is not running at the scheduled time, a campaign up to ' + formatDuration(data.graceMs) + ' late still goes out. Later than that it is held here for you to decide.'
       : '');
     return data;
@@ -108,7 +112,7 @@ export function renderQueue() {
   setHidden(ui.navScheduleBadge, active.length === 0);
   setText(ui.statScheduled, active.length);
   const next = active.find((e) => e.status === 'pending');
-  setText(ui.statScheduledSub, next ? 'Next ' + formatWhen(next.at) : 'Nothing queued');
+  setText(ui.statScheduledSub, queuePaused ? 'Paused' : next ? 'Next ' + formatWhen(next.at) : 'Nothing queued');
   setText(ui.queueTotal, entries.length ? active.length + ' active · ' + entries.length + ' total' : '');
   setHidden(ui.queueEmpty, entries.length > 0);
 
@@ -132,13 +136,13 @@ export function renderQueue() {
       setHidden(note, !text);
       setClass(note, 'is-bad', Boolean(e.error));
 
-      // Buttons depend only on status; rebuild them when it changes.
-      if (li.dataset.status === e.status) return;
-      li.dataset.status = e.status;
+      const actionsKey = e.status + ':' + queuePaused;
+      if (li.dataset.actionsKey === actionsKey) return;
+      li.dataset.actionsKey = actionsKey;
       actions.replaceChildren();
       if (e.status === 'pending' || e.status === 'missed') {
+        if (!queuePaused) actions.append(h('button', { type: 'button', class: 'btn btn--sm', dataset: { action: 'run' } }, 'Send now'));
         actions.append(
-          h('button', { type: 'button', class: 'btn btn--sm', dataset: { action: 'run' } }, 'Send now'),
           h('button', { type: 'button', class: 'btn btn--sm', dataset: { action: 'reschedule' } }, 'Reschedule'),
           h('button', { type: 'button', class: 'btn btn--sm btn--danger-quiet', dataset: { action: 'cancel' } }, e.status === 'missed' ? 'Discard' : 'Cancel'));
       }
@@ -147,7 +151,7 @@ export function renderQueue() {
 
 async function runScheduled(id) {
   const entry = state.queue.find((e) => e.id === id);
-  if (!entry) return;
+  if (!entry || queuePaused) return;
   const ok = await confirmDialog({
     title: 'Send this campaign now?',
     body: [

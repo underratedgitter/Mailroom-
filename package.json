@@ -2,6 +2,7 @@
   "name": "mailroom",
   "version": "2.1.0",
   "description": "Self-hosted bulk mail sender for your own SMTP account",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "mailroom": "bin/mailroom.mjs"
@@ -11,7 +12,9 @@
     "src",
     "public",
     "templates",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md"
   ],
   "scripts": {
     "start": "node src/gui.mjs",

@@ -178,8 +178,18 @@ console.log(`  from      ${cfg.from}`);
 console.log(`  password  ${cfg.pass ? `${cfg.pass.slice(0, 2)}${'•'.repeat(8)}` : '(not set)'}`);
 console.log(`  recipients ${recipients.length}${alreadySentCount ? ` (${alreadySentCount} already sent, will skip)` : ''}`);
 console.log(`  delay     ${delayMs}ms between sends`);
-console.log(`  ceiling   ${limits.perHour ? `${limits.perHour} messages/hour` : 'no hourly limit'}${limits.perDomainPerHour ? `, ${limits.perDomainPerHour} per domain` : ''}`);
-const held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email)).length;
+console.log(`  ceiling   ${limits.perHour ? `${limits.perHour} messages/hour` : 'no hourly limit'}${limits.perDomainPerHour ? `, ${limits.perDomainPerHour} per domain` : ''}${limits.perDay ? `, ${limits.perDay}/day` : ''}`);
+let held;
+try {
+  // A cold install may not have a default data directory yet. A custom path
+  // must already be available so a missing mount cannot look like an empty list.
+  if (values['suppression-file'] === undefined && !process.env.SUPPRESSION_FILE) {
+    mkdirSync(dirname(suppressionPath), { recursive: true });
+  }
+  held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email)).length;
+} catch (err) {
+  die(errMsg(err));
+}
 if (held) console.log(`  suppressed ${held} (will skip)`);
 if (campaignId) console.log(`  campaign  ${campaignId}`);
 
@@ -250,7 +260,14 @@ if (values.dump) {
 
 // ── Test mode: one rendered message to a single address ──────────────
 if (values.test) {
-  if (isSuppressed(suppressionPath, values.test)) {
+  let suppressed;
+  try {
+    suppressed = isSuppressed(suppressionPath, values.test);
+  } catch (err) {
+    mailer.close();
+    die(errMsg(err));
+  }
+  if (suppressed) {
     mailer.close();
     die(`${values.test} is on the suppression list`);
   }
@@ -293,7 +310,8 @@ try {
         else console.log(`${n} FAILED ${event.email} — ${event.error}`);
       } else if (event.type === 'throttle') {
         const minutes = Math.ceil(event.waitMs / 60000);
-        console.log(`        waiting ~${minutes} min: ${event.scope === 'hour' ? 'hourly send ceiling' : `${event.scope} ceiling`} reached (Ctrl+C to stop; re-run to resume)`);
+        const scopeLabel = event.scope === 'hour' ? 'hourly send ceiling' : event.scope === 'day' ? 'daily send ceiling' : `${event.scope} ceiling`;
+        console.log(`        waiting ~${minutes} min: ${scopeLabel} reached (Ctrl+C to stop; re-run to resume)`);
       } else if (event.type === 'fatal') {
         console.error(`\nFATAL: ${event.error}\nStopping so the mailbox is not locked.`);
       }

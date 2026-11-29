@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
-import { startServer, post, get, wait, CSV } from './helpers/server.mjs';
+import { startServer, post, get, wait, CSV, reviewedSend } from './helpers/server.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SEND = join(ROOT, 'src/send.mjs');
@@ -99,8 +99,8 @@ test('GUI: SIGTERM mid-campaign finishes the message in flight, then exits non-z
   t.after(async () => { await server.stop(); await sink.close(); });
   await configure(server.base, sink.port);
 
-  const started = await post(server.base, '/api/send', {
-    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'gui-stop', delay: 3000, confirm: true,
+  const started = await reviewedSend(server.base, {
+    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'gui-stop', delay: 3000,
   });
   assert.equal(started.status, 202);
 

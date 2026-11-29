@@ -6,6 +6,7 @@
 // process can write:
 //
 //   MAILROOM_CONFIG=/path/to/file   explicit
+//   $MAILROOM_STATE_DIR/config.env  service state directory
 //   ./.env                          a checkout that already has one
 //   ~/.mailroom/config.env          a global install
 //
@@ -26,15 +27,16 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
 
 const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE'];
 
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
-/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[] }} ConfigProblemsOptions */
+/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
 /** @typedef {Record<string, string | undefined>} ConfigValues */
-/** @typedef {{ host: string, port: number | string, secure?: boolean, user: string, pass: string, from: string, replyTo: string, unsubscribeUrl: string, maxPerHour: string }} SmtpFileInput */
+/** @typedef {{ host: string, port: number | string, secure?: boolean, user: string, pass: string, from: string, replyTo: string, unsubscribeUrl: string, publicUrl?: string, maxPerHour: string, maxPerDomainPerHour?: string, maxPerDay?: string }} SmtpFileInput */
 
 /**
  * @param {string | null} problem
@@ -60,10 +62,9 @@ export function parseEnv(text) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
 
     let value = body.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
-    ) {
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\(["\\])/g, '$1');
+    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
       value = value.slice(1, -1);
     }
     values[key] = value;
@@ -80,12 +81,18 @@ function formatValue(value) {
   return /[\s#'"\\]/.test(text) ? `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : text;
 }
 
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** @param {ConfigValues} [env] */
+export const workspaceRoot = (env = process.env) => resolve(env.MAILROOM_STATE_DIR || PACKAGE_ROOT);
+
 /**
  * @param {string} [cwd]
  * @returns {string}
  */
 export function resolveConfigPath(cwd = process.cwd()) {
   if (process.env.MAILROOM_CONFIG) return resolve(process.env.MAILROOM_CONFIG);
+  if (process.env.MAILROOM_STATE_DIR) return join(workspaceRoot(), 'config.env');
   const local = join(cwd, '.env');
   if (existsSync(local)) return local;
   return join(homedir(), '.mailroom', 'config.env');
@@ -154,7 +161,20 @@ export function saveConfig(values, path = resolveConfigPath()) {
  * @param {SmtpFileInput} input
  * @returns {ConfigValues}
  */
-export function smtpFileValues({ host, port, secure, user, pass, from, replyTo, unsubscribeUrl, maxPerHour }) {
+export function smtpFileValues({
+  host,
+  port,
+  secure,
+  user,
+  pass,
+  from,
+  replyTo,
+  unsubscribeUrl,
+  publicUrl,
+  maxPerHour,
+  maxPerDomainPerHour,
+  maxPerDay,
+}) {
   /** @type {ConfigValues} */
   const values = {
     SMTP_HOST: host,
@@ -164,7 +184,10 @@ export function smtpFileValues({ host, port, secure, user, pass, from, replyTo, 
     EMAIL_FROM: from,
     EMAIL_REPLY_TO: replyTo,
     UNSUBSCRIBE_URL: unsubscribeUrl,
+    MAILROOM_PUBLIC_URL: publicUrl,
     MAX_PER_HOUR: maxPerHour,
+    MAX_PER_DOMAIN_PER_HOUR: maxPerDomainPerHour,
+    MAX_PER_DAY: maxPerDay,
   };
   // A blank password means "keep the one already saved".
   if (pass) values.SMTP_PASS = pass;
@@ -245,12 +268,14 @@ function templatesProblem(dir) {
 
 /**
  * @param {WritableDir} dir
+ * @param {boolean} createDirectories
  * @returns {string | null}
  */
-function writableProblem({ label, path }) {
+function writableProblem({ label, path }, createDirectories) {
   try {
-    mkdirSync(path, { recursive: true });
-    accessSync(path, constants.W_OK);
+    if (createDirectories) mkdirSync(path, { recursive: true });
+    if (!statSync(path).isDirectory()) throw new Error('Expected a directory');
+    accessSync(path, constants.W_OK | constants.X_OK);
     return null;
   } catch (err) {
     return `Cannot use the ${label} ${path}: ${errMsg(err)}`;
@@ -265,7 +290,7 @@ function writableProblem({ label, path }) {
  * @param {ConfigProblemsOptions} [options]
  * @returns {string[]}
  */
-export function configProblems(env = process.env, { templatesDir, writableDirs = [] } = {}) {
+export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true } = {}) {
   /** @type {(string | null)[]} */
   const problems = [
     portProblem(env, 'GUI_PORT', 0, ' (set it with --port or GUI_PORT)'),
@@ -276,7 +301,7 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
     wholeProblem(env, 'SEND_LOG_KEEP', 1),
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
-  for (const dir of writableDirs) problems.push(writableProblem(dir));
+  for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));
   return problems.filter(isProblem);
 }
 

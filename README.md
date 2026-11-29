@@ -183,6 +183,27 @@ Upgrading: an existing Docker or LAN install that ran plain HTTP on
 `MAILROOM_PASSWORD`. Startup fails with a message naming the missing setting
 rather than silently serving credentials in the clear or an open relay.
 
+## How it works
+
+1. Connect a mailbox or SMTP relay in **Settings**.
+2. Choose an HTML template, add recipients from a CSV or pasted list, and
+   preview the personalized message in **Compose**.
+3. Send yourself a test, then review and send the campaign or schedule it for
+   later. Mailroom filters suppressed addresses and records outcomes locally.
+
+![Compose showing a personalized newsletter preview beside the draft](docs/screenshots/compose.png)
+
+<details>
+<summary>Send review, schedule, and suppression screenshots</summary>
+
+![Send review showing eligible recipients, one suppressed address, and the confirmation checkbox](docs/screenshots/send-review.png)
+
+![Schedule showing a future campaign and its pending queue entry](docs/screenshots/schedule.png)
+
+![Suppression list showing addresses held back for unsubscribe, bounce, and manual reasons](docs/screenshots/suppression.png)
+
+</details>
+
 ## What it does
 
 The browser app has a page for each step, in the sidebar: **Overview** (mailbox

@@ -27,8 +27,66 @@ before its load finished, and assumed the review count and label rendered on the
 same line. Adjusting the harness resolved these failures without product changes.
 
 The run did not exercise external SMTP authentication, provider STARTTLS,
-public certificate trust, or delivery beyond the local SMTP inbox. Browser
-verification covered Chrome only.
+public certificate trust, or delivery beyond the local SMTP inbox.
+
+## Firefox and WebKit smoke test
+
+On 2026-11-29, Playwright 1.65.1 ran the smoke test on macOS 26.7.3 against
+Mailroom on loopback HTTP with disposable state and the repository's SMTP sink.
+Both Firefox 159.0 and WebKit 27.2 passed. Each browser rendered a personalized
+preview, added a suppression, queued a future campaign, sent a test message,
+and completed a reviewed immediate send. The sink captured exactly the two
+expected messages and none for the suppressed address. All addresses used
+`example.test`.
+
+```bash
+npm ci
+npx playwright install --no-remove firefox webkit
+npm run test:browser
+```
+
+On Linux, add `--with-deps` to the install command if the browser system
+dependencies are missing.
+
+## Manual release checks
+
+### Real SMTP provider with authentication and STARTTLS
+
+**Status:** pending, not run.
+
+1. Start a disposable Mailroom instance with an empty `MAILROOM_STATE_DIR` and
+   keep it on loopback. Use a dedicated test mailbox you control as both sender
+   and recipient.
+2. In Settings, enter the provider's authenticated SMTP submission host and
+   STARTTLS port (usually 587), the username and password or app password, and
+   the provider-approved From address. Select **STARTTLS**. Mailroom requires
+   the TLS upgrade for non-loopback SMTP in this mode.
+3. Check the connection, save the settings, and compose a message with a unique
+   subject. Under Send, use **Send test** once to your dedicated test mailbox.
+4. Verify that Mailroom reports SMTP acceptance and that the message appears in
+   the mailbox with the expected sender and subject. Record the date, provider,
+   port, and outcome. Keep credentials and message contents out of the record.
+
+### Reverse proxy with TLS
+
+**Status:** pending, not run.
+
+1. Start a disposable Mailroom instance on loopback with a password hash and
+   `MAILROOM_TRUST_PROXY=1`. Use a proxy with a certificate trusted by the test
+   client and set the upstream to Mailroom's loopback HTTP port. If the proxy is
+   in another container, keep the upstream on a private network and set
+   `MAILROOM_ALLOW_INSECURE=1` for that hop.
+2. Configure the proxy to overwrite the forwarded scheme, host, and client IP
+   headers with trusted values. Open the public HTTPS URL and check that the
+   certificate is trusted for the hostname. If HTTP is enabled at the edge,
+   confirm that it redirects to HTTPS.
+3. Sign in and open Settings. In browser developer tools, verify the session
+   cookie has `Secure`, `HttpOnly`, and `SameSite=Strict` and the HTTPS response
+   includes `Strict-Transport-Security`. Check that `/api/ready` returns HTTP 200
+   through the proxy and that the upstream port is unreachable from outside its
+   private network. Sign out and verify a protected page requires sign-in again.
+4. Record the date, proxy type, certificate trust, and results. Keep cookie
+   values and credentials out of the record.
 
 ## Keyboard and narrow screens
 

@@ -42,6 +42,7 @@ function options(select, items, preferred) {
 
 // ── Routing ──────────────────────────────────────────────────────────
 const ROUTES = [
+  { id: 'simple', title: 'Send email', view: 'viewSimple', heading: 'hSimple', enter: () => { loadSettingsForm(); loadHealth(); } },
   { id: 'overview', title: 'Overview', view: 'viewOverview', heading: 'hOverview', enter: () => { loadHealth(); loadCampaigns(); } },
   { id: 'compose', title: 'Compose', view: 'viewCompose', heading: 'hCompose' },
   { id: 'recipients', title: 'Recipients', view: 'viewRecipients', heading: 'hRecipients' },
@@ -53,7 +54,7 @@ const ROUTES = [
 
 function currentRoute() {
   const id = window.location.hash.replace(/^#\/?/, '').split(/[?/]/)[0];
-  return ROUTES.find((route) => route.id === id) || ROUTES[0];
+  return ROUTES.find((route) => route.id === id) || ROUTES.find((route) => route.id === 'simple');
 }
 
 let shownRoute = null;
@@ -63,7 +64,11 @@ function showRoute({ focus = false } = {}) {
   const changed = route !== shownRoute;
   shownRoute = route;
 
-  for (const item of ROUTES) setHidden(ui[item.view], item !== route);
+  const simple = route.id === 'simple';
+  ui.main.classList.toggle('simple-flow', simple);
+  for (const item of ROUTES) {
+    setHidden(ui[item.view], item !== route && !(simple && ['settings', 'compose', 'recipients', 'send'].includes(item.id)));
+  }
   for (const link of ui.nav.querySelectorAll('a')) {
     if (link.dataset.route === route.id) setAttr(link, 'aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -180,6 +185,15 @@ async function refreshBackground() {
 // ── Events & boot ────────────────────────────────────────────────────
 function initNavigation() {
   window.addEventListener('hashchange', () => showRoute({ focus: true }));
+  ui.main.addEventListener('click', (event) => {
+    if (shownRoute?.id !== 'simple') return;
+    const link = event.target.closest('a[href^="#/"]');
+    const target = ROUTES.find((item) => link?.getAttribute('href') === '#/' + item.id);
+    if (!target || !['settings', 'compose', 'recipients', 'send'].includes(target.id)) return;
+    event.preventDefault();
+    ui[target.view].scrollIntoView({ block: 'start' });
+    ui[target.heading].focus({ preventScroll: true });
+  });
   ui.nav.addEventListener('click', (event) => {
     // Choosing the page you are on should still move focus to its heading.
     const link = event.target.closest('a');
@@ -228,18 +242,14 @@ async function boot() {
   ui.subject.value = store.get('subject', '');
   ui.testTo.value = store.get('test', '');
   if (store.get('delay')) ui.delay.value = store.get('delay');
-  state.mode = store.get('mode') === 'paste' ? 'paste' : 'saved';
+  state.mode = store.get('mode') === 'saved' ? 'saved' : 'paste';
   state.tab = state.mode;
   setTab(state.tab, { quiet: true });
   showRoute();
 
   try {
-    const data = await loadState();
+    await loadState();
     state.loaded = true;
-    if (!data.setup.configured && !window.location.hash) {
-      history.replaceState(null, '', '#/settings');
-      showRoute();
-    }
     renderTokens();
     await Promise.all([
       state.mode === 'saved' ? loadRoster() : validatePaste(),

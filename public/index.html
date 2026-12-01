@@ -5,9 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mailroom — send mail from your own mailbox</title>
 <meta name="description" content="Self-hosted bulk mail for your own SMTP account: pick a template, add recipients, preview, send or schedule. No tracking, no third parties.">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f5f6f8">
 <meta property="og:title" content="Mailroom">
 <meta property="og:description" content="Self-hosted bulk mail for your own SMTP account.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -44,7 +43,7 @@
 
   <!-- ── Navigation ───────────────────────────────────────────── -->
   <header class="sidebar">
-    <a class="brand" href="#/overview" aria-label="Mailroom, overview">
+    <a class="brand" href="#/simple" aria-label="Mailroom, send email">
       <svg class="brand__logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
         <rect width="32" height="32" rx="8" class="brand__tile"></rect>
         <path d="M8.5 11.5h15v9h-15z" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"></path>
@@ -55,13 +54,17 @@
     </a>
 
     <nav class="nav" id="nav" aria-label="Main">
-        <a class="nav__link" href="#/overview" data-route="overview"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-overview"></use></svg><span class="nav__label">Overview</span></a>
-        <a class="nav__link" href="#/compose" data-route="compose"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-compose"></use></svg><span class="nav__label">Compose</span></a>
+        <a class="nav__link" href="#/simple" data-route="simple"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-send"></use></svg><span class="nav__label">Send email</span></a>
+        <details class="nav__more">
+          <summary class="nav__link">More</summary>
+        <a class="nav__link" href="#/compose" data-route="compose"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-compose"></use></svg><span class="nav__label">Template</span></a>
         <a class="nav__link" href="#/recipients" data-route="recipients"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-users"></use></svg><span class="nav__label">Recipients</span></a>
         <a class="nav__link" href="#/send" data-route="send"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-send"></use></svg><span class="nav__label">Send</span><span class="badge badge--live" id="navSendBadge" hidden>Live</span></a>
+        <a class="nav__link" href="#/settings" data-route="settings"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-gear"></use></svg><span class="nav__label">SMTP</span></a>
+        <a class="nav__link" href="#/overview" data-route="overview"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-overview"></use></svg><span class="nav__label">Overview</span></a>
         <a class="nav__link" href="#/schedule" data-route="schedule"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-calendar"></use></svg><span class="nav__label">Schedule</span><span class="badge" id="navScheduleBadge" hidden>0</span></a>
         <a class="nav__link" href="#/suppression" data-route="suppression"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-ban"></use></svg><span class="nav__label">Suppression</span></a>
-        <a class="nav__link" href="#/settings" data-route="settings"><svg class="icon nav__icon" aria-hidden="true" focusable="false"><use href="#i-gear"></use></svg><span class="nav__label">Settings</span></a>
+        </details>
     </nav>
 
     <div class="sidebar__foot">
@@ -91,6 +94,18 @@
       <progress class="live__bar" id="liveProgress" value="0" max="1" aria-label="Campaign progress"></progress>
       <span class="live__link">View progress</span>
     </a>
+
+    <section class="view" id="viewSimple" aria-labelledby="hSimple" hidden>
+      <header class="view__head simple-intro">
+        <div><h1 id="hSimple" tabindex="-1">Send email</h1><p class="lead">Connect your mailbox, add your message and recipients, then send.</p></div>
+        <nav class="simple-steps" aria-label="Jump to a step">
+          <a href="#/settings">SMTP</a>
+          <a href="#/compose">Template</a>
+          <a href="#/recipients">Recipients</a>
+          <a href="#/send">Send</a>
+        </nav>
+      </header>
+    </section>
 
     <!-- Overview -->
     <section class="view" id="viewOverview" aria-labelledby="hOverview" hidden>
@@ -206,8 +221,8 @@
     <section class="view" id="viewCompose" aria-labelledby="hCompose" hidden>
       <header class="view__head">
         <div>
-          <h1 id="hCompose" tabindex="-1">Compose</h1>
-          <p class="lead">Pick a template, write the subject and check the preview.</p>
+          <h1 id="hCompose" tabindex="-1">Template</h1>
+          <p class="lead">Upload or choose an HTML template, write the subject and check the preview.</p>
         </div>
         <div class="view__actions">
           <a class="btn btn--primary" href="#/recipients">Next: Recipients<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-right"></use></svg></a>
@@ -218,20 +233,26 @@
         <form class="card form" id="composeForm" autocomplete="off" novalidate>
           <h2 class="card__title">Template &amp; message</h2>
 
-          <div class="tabs" role="tablist" aria-label="Compose workspace" id="composeTabs">
-            <button class="tab" role="tab" type="button" id="tabComposeMessage" data-tab="message" aria-controls="panelComposeMessage" aria-selected="true">Message</button>
-            <button class="tab" role="tab" type="button" id="tabComposeStudio" data-tab="studio" aria-controls="panelComposeStudio" aria-selected="false" tabindex="-1">Template studio</button>
-          </div>
+          <details class="setup-details" id="templateTools">
+            <summary>More template options</summary>
+            <div class="setup-details__fields form">
+              <div class="tabs" role="tablist" aria-label="Compose workspace" id="composeTabs">
+                <button class="tab" role="tab" type="button" id="tabComposeMessage" data-tab="message" aria-controls="panelComposeMessage" aria-selected="true">Message</button>
+                <button class="tab" role="tab" type="button" id="tabComposeStudio" data-tab="studio" aria-controls="panelComposeStudio" aria-selected="false" tabindex="-1">Template studio</button>
+              </div>
+              <div class="actions">
+                <button class="btn btn--ghost btn--sm" id="newTemplateBtn" type="button">New template</button>
+                <button class="btn btn--ghost btn--sm" id="duplicateTemplateBtn" type="button">Duplicate</button>
+                <button class="btn btn--ghost btn--danger-quiet btn--sm" id="deleteTemplateBtn" type="button">Delete</button>
+              </div>
+            </div>
+          </details>
 
           <div class="tabpanel" role="tabpanel" id="panelComposeMessage" aria-labelledby="tabComposeMessage">
             <div class="field">
               <div class="field__bar">
                 <label for="template">Template</label>
-                <div class="actions">
-                  <button class="btn btn--ghost btn--sm" id="newTemplateBtn" type="button">New</button>
-                  <button class="btn btn--ghost btn--sm" id="duplicateTemplateBtn" type="button">Duplicate</button>
-                  <button class="btn btn--ghost btn--danger-quiet btn--sm" id="deleteTemplateBtn" type="button">Delete</button>
-                </div>
+                <label class="btn btn--sm upload-label" for="templateUpload">Upload HTML<input class="visually-hidden" id="templateUpload" type="file" accept=".html,.htm,text/html"></label>
               </div>
               <select id="template"></select>
               <p class="hint" id="templateHint"></p>
@@ -252,11 +273,14 @@
               <p class="hint">A re-run of the same campaign skips addresses it already sent to.</p>
             </div>
 
-            <div class="field">
+            <details class="setup-details">
+              <summary>Personalization fields</summary>
+              <div class="field setup-details__fields">
               <span class="label" id="placeholdersLabel">Merge fields in this message</span>
               <div class="chips" id="placeholders" role="list" aria-labelledby="placeholdersLabel"></div>
               <p class="hint" id="placeholdersHint">Use {{name}}, {{company}}, {{email}} or any column of your list.</p>
-            </div>
+              </div>
+            </details>
 
             <div class="form__foot">
               <span class="hint" id="recipientSummary">No recipients chosen yet.</span>
@@ -399,15 +423,18 @@
               </div>
             </div>
 
-            <div class="field field--short">
+            <details class="setup-details">
+              <summary>Recipient limit</summary>
+              <div class="field field--short setup-details__fields">
               <label for="limit">Limit <span class="optional">optional</span></label>
               <input id="limit" type="number" min="1" step="1" placeholder="All recipients" inputmode="numeric">
               <p class="hint">Only the first N recipients receive the campaign.</p>
-            </div>
+              </div>
+            </details>
           </section>
 
-          <section class="card card--table" id="columnsCard" aria-labelledby="hColumns">
-            <h2 class="card__title" id="hColumns">Columns and merge fields</h2>
+          <details class="card card--table" id="columnsCard" aria-labelledby="hColumns">
+            <summary class="card__title" id="hColumns">Columns and merge fields</summary>
             <div class="table-wrap" id="columnsWrap">
               <table class="table">
                 <thead><tr><th scope="col">Column</th><th scope="col">Used as</th><th scope="col">Merge field</th></tr></thead>
@@ -419,7 +446,7 @@
               <p class="empty__text">Pick or add a list to see how its columns map to merge fields.</p>
             </div>
             <p class="hint card__note" id="columnsNote"></p>
-          </section>
+          </details>
         </div>
 
         <section class="card roster" aria-labelledby="hRoster">
@@ -470,6 +497,7 @@
         <div class="stack">
           <section class="card form" aria-labelledby="hReady">
             <h2 class="card__title" id="hReady">Ready to send?</h2>
+            <p class="hint">Send a test and check SPF, DKIM and DMARC in <a href="#/settings">SMTP settings</a>. Inbox placement depends on the receiving provider.</p>
             <ul class="checks" id="sendChecks">
               <li class="check" data-check="mailbox" data-state="todo"><span class="check__mark" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg></span><span class="check__body"><span class="check__title">Mailbox</span><span class="check__sub" id="chkMailbox">—</span></span><a class="check__fix" href="#/settings">Fix</a></li>
               <li class="check" data-check="template" data-state="todo"><span class="check__mark" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-check"></use></svg></span><span class="check__body"><span class="check__title">Template and subject</span><span class="check__sub" id="chkCompose">—</span></span><a class="check__fix" href="#/compose">Fix</a></li>
@@ -486,7 +514,7 @@
             <div class="field field--short">
               <label for="delay">Gap between messages (ms)</label>
               <input id="delay" type="number" min="0" step="500" value="4000" inputmode="numeric">
-              <p class="hint" id="delayHint">Keeps a single mailbox inside provider rate limits.</p>
+              <p class="hint" id="delayHint">4,000 ms is 4 seconds. Check your provider’s sending limits.</p>
             </div>
 
             <div class="actions">
@@ -646,7 +674,7 @@
     <section class="view" id="viewSettings" aria-labelledby="hSettings" hidden>
       <header class="view__head">
         <div>
-          <h1 id="hSettings" tabindex="-1">Settings</h1>
+          <h1 id="hSettings" tabindex="-1">SMTP settings</h1>
           <p class="lead" id="settingsLead">Connect the mailbox Mailroom will send from.</p>
         </div>
       </header>
@@ -674,7 +702,7 @@
             <p class="hint">What recipients see. Defaults to the mailbox address.</p>
           </div>
 
-          <details class="setup-details" id="setServerOptions">
+          <details class="setup-details" id="setServerOptions" open>
             <summary>SMTP server and security</summary>
             <div class="form setup-details__fields">
               <div class="field-row">
@@ -760,7 +788,7 @@
 
           <section class="card form" aria-labelledby="hDns">
             <h2 class="card__title" id="hDns">Sender DNS</h2>
-            <p class="lead lead--sm">Checks MX, SPF, DMARC and DKIM DNS records for your From domain before sending.</p>
+            <p class="lead lead--sm">Checks MX, SPF, DMARC and DKIM records for your From domain. DNS records alone do not verify message authentication or guarantee inbox placement.</p>
             <div class="field field--short">
               <label for="dnsSelector">DKIM selector (optional)</label>
               <input id="dnsSelector" type="text" spellcheck="false" placeholder="e.g. default or mail" autocomplete="off">

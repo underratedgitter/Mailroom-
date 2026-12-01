@@ -1,6 +1,6 @@
 /* Mailroom sign-in. Same palette as the app (styles.css), light and dark. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f5f6f8;
   --surface: #ffffff;
   --line: #e2e5ea;
@@ -17,7 +17,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
     --bg: #0e1116;
     --surface: #161a21;
     --line: #272d38;

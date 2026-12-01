@@ -32,7 +32,7 @@ test('every element the script looks up exists in the page', () => {
 });
 
 test('each navigation link opens a view with a heading, and every view has a link', () => {
-  assert.deepEqual(routes, ['overview', 'compose', 'recipients', 'send', 'schedule', 'suppression', 'settings']);
+  assert.deepEqual(routes, ['simple', 'compose', 'recipients', 'send', 'settings', 'overview', 'schedule', 'suppression']);
   for (const route of routes) {
     const view = 'view' + route[0].toUpperCase() + route.slice(1);
     assert.ok(ids.has(view), view + ' is missing');

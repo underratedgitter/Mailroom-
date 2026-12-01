@@ -35,8 +35,9 @@ for (const engine of [firefox, webkit]) {
     await page.locator('#pasteBox').fill('ada@example.test, Ada\nheld@example.test, Held');
     await page.locator('#pasteCount').filter({ hasText: /^2 addresses$/ }).waitFor();
 
+    await page.locator('.nav__more summary').click();
     await page.locator('.nav__link[data-route="compose"]').click();
-    await page.getByLabel('Template', { exact: true }).selectOption('templates/smoke.html');
+    await page.locator('#template').selectOption('templates/smoke.html');
     await page.locator('#subject').fill('Mailroom browser smoke');
     await page.locator('#campaign').fill('browser-smoke');
     await page.frameLocator('#preview').getByText('Hello, Ada!', { exact: true }).waitFor();
@@ -71,3 +72,56 @@ for (const engine of [firefox, webkit]) {
     assert.ok(sink.messages.every(({ data }) => data.includes('Subject: Mailroom browser smoke')));
   });
 }
+
+test('the primary workflow opens on the template and defaults to pasted recipients', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-simple-browser-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sink = await startSmtpSink();
+  t.after(() => sink.close());
+  const server = await startServer({ dir, env: {
+    MAILROOM_STATE_DIR: dir, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'news@example.test',
+  } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: 'dark' });
+  await page.goto(server.base);
+  for (const id of ['viewSettings', 'viewCompose', 'viewRecipients', 'viewSend']) {
+    assert.equal(await page.locator('#' + id).isVisible(), true, id + ' should be on the main page');
+  }
+  const sectionOrder = await page.locator('#viewSettings, #viewCompose, #viewRecipients, #viewSend').evaluateAll((elements) => elements.map((el) => ({ id: el.id, top: el.getBoundingClientRect().top })).sort((a, b) => a.top - b.top).map((el) => el.id));
+  assert.deepEqual(sectionOrder, ['viewSettings', 'viewCompose', 'viewRecipients', 'viewSend']);
+  await page.getByRole('navigation', { name: 'Jump to a step' }).getByRole('link', { name: 'Recipients' }).click();
+  assert.equal(await page.locator('#hRecipients').evaluate((el) => el.ownerDocument.activeElement === el), true);
+  assert.equal(new URL(page.url()).hash, '');
+  await page.getByRole('heading', { name: 'Template', exact: true }).waitFor();
+  assert.equal(await page.locator('body').evaluate((el) => el.ownerDocument.defaultView.getComputedStyle(el).backgroundColor), 'rgb(245, 246, 248)');
+  assert.equal(await page.getByRole('button', { name: 'Duplicate', exact: true }).isVisible(), false);
+  assert.equal(await page.getByRole('tab', { name: 'Template studio', exact: true }).isVisible(), false);
+  await page.getByText('More template options', { exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Duplicate', exact: true }).isVisible(), true);
+  await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
+  assert.equal(await page.locator('#studioHtml').isVisible(), true);
+  await page.getByText('More template options', { exact: true }).click();
+  assert.equal(await page.locator('#subject').isVisible(), true);
+  assert.equal(await page.locator('#setServerOptions').getAttribute('open'), '');
+  await page.locator('#templateUpload').setInputFiles({ name: 'welcome.html', mimeType: 'text/html', buffer: Buffer.from('<p>Hello {{name}}</p>') });
+  await page.locator('#template option:checked[value="templates/welcome.html"]').waitFor({ state: 'attached' });
+  await page.locator('#subject').fill('Welcome');
+  await page.getByRole('link', { name: 'Next: Recipients' }).click();
+  assert.equal(await page.getByRole('tab', { name: 'Paste', exact: true }).getAttribute('aria-selected'), 'true');
+  await page.getByRole('tab', { name: 'Upload', exact: true }).click();
+  await page.locator('#fileInput').setInputFiles({ name: 'people.csv', mimeType: 'text/csv', buffer: Buffer.from('email,name\nada@example.test,Ada\n') });
+  await page.getByRole('button', { name: 'Save and use' }).click();
+  await page.locator('#rosterList').getByText('ada@example.test', { exact: true }).waitFor();
+  await page.frameLocator('#preview').getByText('Hello Ada', { exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Next: Send' }).click();
+  assert.equal(await page.locator('#delay').inputValue(), '4000');
+  await page.getByRole('button', { name: 'Send 1 message', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Send this campaign for real?' });
+  await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button', { name: 'Send to 1 recipient', exact: true }).click();
+  await page.locator('#runState').filter({ hasText: /^Finished$/ }).waitFor();
+  assert.equal(sink.messages.length, 1);
+  assert.deepEqual(sink.messages[0].to, ['<ada@example.test>']);
+});

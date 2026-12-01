@@ -244,7 +244,7 @@ export function renderDraft() {
   const total = p ? p.willSend * currentDelay() : 0;
   setText(ui.delayHint, ready && total > 0
     ? 'About ' + formatDuration(total) + ' for ' + plural(p.willSend, 'message') + '.'
-    : 'Keeps a single mailbox inside provider rate limits.');
+    : '4,000 ms is 4 seconds. Check your provider’s sending limits.');
 
   hooks.renderScheduleSummary();
 }

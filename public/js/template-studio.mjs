@@ -36,6 +36,7 @@ const DEFAULT_TEMPLATE_HTML = `<!doctype html>
 export function setComposeTab(tab, { focus = false } = {}) {
   const next = tab === 'studio' ? 'studio' : 'message';
   state.composeTab = next;
+  if (next === 'studio') ui.templateTools.open = true;
   for (const button of ui.composeTabs.querySelectorAll('[role="tab"]')) {
     const on = button.dataset.tab === next;
     setAttr(button, 'aria-selected', String(on));
@@ -127,6 +128,20 @@ async function selectTemplateAndSync(path) {
   describeTemplate();
   await refreshPreview({ resetIndex: true });
   if (state.composeTab === 'studio') await loadStudioTemplate({ force: true });
+}
+
+async function uploadTemplate(file) {
+  if (!/\.html?$/i.test(file.name)) return toast('Choose an HTML file (.html or .htm).', 'bad');
+  if (file.size > 1024 * 1024) return toast('Template must be 1 MB or smaller.', 'bad');
+  try {
+    const html = await file.text();
+    if (!html.trim()) return toast('The template file is empty.', 'bad');
+    const data = await api('/api/templates/save', { name: file.name, html });
+    await selectTemplateAndSync(data.path);
+    toast('Uploaded ' + data.name, 'ok');
+  } catch (err) {
+    toast(err.message, 'bad');
+  }
 }
 
 async function createTemplate() {
@@ -272,6 +287,9 @@ async function deleteAsset(filename) {
 }
 
 export function initTemplateStudio() {
+  ui.templateTools.addEventListener('toggle', () => {
+    if (!ui.templateTools.open && state.composeTab === 'studio') setComposeTab('message');
+  });
   ui.composeTabs.addEventListener('click', (event) => {
     const tab = event.target.closest('[role="tab"]');
     if (tab) setComposeTab(tab.dataset.tab);
@@ -284,6 +302,11 @@ export function initTemplateStudio() {
     if (next === undefined) return;
     event.preventDefault();
     setComposeTab(tabs[next].dataset.tab, { focus: true });
+  });
+  ui.templateUpload.addEventListener('change', () => {
+    const file = ui.templateUpload.files?.[0];
+    ui.templateUpload.value = '';
+    if (file) uploadTemplate(file);
   });
   ui.newTemplateBtn.addEventListener('click', createTemplate);
   ui.duplicateTemplateBtn.addEventListener('click', duplicateTemplate);

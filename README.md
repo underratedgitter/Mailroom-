@@ -186,8 +186,8 @@ rather than silently serving credentials in the clear or an open relay.
 ## How it works
 
 1. Connect a mailbox or SMTP relay in **Settings**.
-2. Choose an HTML template, add recipients from a CSV or pasted list, and
-   preview the personalized message in **Compose**.
+2. Upload or choose an HTML template on **Template**, add recipients from a CSV
+   or pasted list, and preview the personalized message.
 3. Send yourself a test, then review and send the campaign or schedule it for
    later. Mailroom filters suppressed addresses and records outcomes locally.
 
@@ -206,10 +206,12 @@ rather than silently serving credentials in the clear or an open relay.
 
 ## What it does
 
-The browser app has a page for each step, in the sidebar: **Overview** (mailbox
-status, counts, campaign reports & sent/failed/unsent CSV export), **Compose**, **Recipients**, **Send**,
-**Schedule**, **Suppression** and **Settings**. It follows your light or dark
-system theme and works on a phone-sized screen.
+The **Send email** page brings SMTP setup, the template, recipients, and sending
+together in one place. **More** contains the separate views, **Overview** (mailbox
+status and campaign reports), **Schedule**, and **Suppression**. It uses light colors
+and works on a phone-sized screen. DNS checks cannot guarantee inbox
+placement or verify that the SMTP provider signs the actual message; send a test
+and inspect its authentication results with the receiving provider.
 
 **Settings** — enter your mailbox and SMTP password, then select **Test and
 save**. Gmail is prefilled. For other providers or local relays, expand
@@ -223,7 +225,8 @@ DKIM (`POST /api/settings/dns`) for your From domain, and server readiness /
 bounce webhook status in **About**. Delivery settings are validated like the
 environment variables and a blank field removes the setting.
 
-**Compose** — every `templates/*.html` file is offered as a template, and you can
+**Template** — upload an HTML file up to 1 MB or choose an existing `templates/*.html` file.
+Uploads create a new template; an existing name is not overwritten. You can also
 create, duplicate, delete, or edit template HTML and upload/delete inline
 images (PNG, JPG, GIF, WEBP up to 5 MB) directly in the Template studio tab. A
 folder next to a template named `<template>-assets/` (for example,
@@ -246,7 +249,7 @@ shows how each column is used: the email column, `name` and `company` (with thei
 common aliases), and every other column as a `{{merge field}}` for the subject and
 template. The roster supports live search and server-side pagination for large
 lists, surfaces custom field values alongside `sent` and `suppressed` badges,
-and the Compose page flags any `{{field}}` the list cannot fill.
+and the Template page flags any `{{field}}` the list cannot fill.
 
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and

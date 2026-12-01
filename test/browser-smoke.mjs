@@ -7,6 +7,34 @@ import { firefox, webkit } from 'playwright';
 import { startServer } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
+test('uploading an image preserves unsaved template edits', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-image-editor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base);
+  await page.locator('#templateUpload').setInputFiles({ name: 'editor.html', mimeType: 'text/html', buffer: Buffer.from('<p>Original</p>') });
+  await page.locator('#template option:checked[value="templates/editor.html"]').waitFor({ state: 'attached' });
+  await page.locator('#subject').fill('Image preview');
+  await page.locator('#pasteBox').fill('person@example.test');
+  await page.getByText('More template options', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
+  await page.locator('#studioHtml').fill('<p>Unsaved edit</p>');
+  await page.locator('#assetInput').setInputFiles({ name: 'badge.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aXcAAAAASUVORK5CYII=', 'base64') });
+  await page.locator('#assetList').getByText('badge.png', { exact: true }).waitFor();
+  assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Unsaved edit</p>');
+  await page.getByRole('tab', { name: 'Message', exact: true }).click();
+  await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
+  assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Unsaved edit</p>');
+  await page.locator('#assetList').getByRole('button', { name: 'Insert' }).click();
+  await page.locator('#studioSaveBtn').click();
+  await page.locator('#studioStatus').filter({ hasText: 'Saved' }).waitFor();
+  await page.frameLocator('#preview').locator('img[src^="data:image/png;base64,"]').waitFor();
+});
+
 for (const engine of [firefox, webkit]) {
   test(`${engine.name()} composes, suppresses and sends through the SMTP sink`, { timeout: 60_000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'mailroom-browser-'));

@@ -88,7 +88,7 @@ function renderAssets() {
     });
 }
 
-export async function loadStudioTemplate({ force = false } = {}) {
+export async function loadStudioTemplate({ force = false, preserveEdits = false } = {}) {
   const path = ui.template.value;
   if (!path) {
     state.studioPath = '';
@@ -107,12 +107,13 @@ export async function loadStudioTemplate({ force = false } = {}) {
   try {
     const data = await api('/api/templates/read?path=' + encodeURIComponent(path));
     if (seq !== state.studioSeq) return;
+    const keepEdits = preserveEdits && state.studioPath === data.path && state.studioDirty;
     state.studioPath = data.path;
-    state.studioDirty = false;
+    if (!keepEdits) state.studioDirty = false;
     state.studioAssets = data.assets || [];
-    ui.studioHtml.value = data.html || '';
+    if (!keepEdits) ui.studioHtml.value = data.html || '';
     setText(ui.studioFile, data.path);
-    setStudioStatus(data.bundled ? 'Bundled template (read-only) — click Duplicate to edit a copy.' : '');
+    setStudioStatus(keepEdits ? 'Unsaved changes' : data.bundled ? 'Bundled template (read-only) — click Duplicate to edit a copy.' : '');
     renderAssets();
     renderTemplateControls();
   } catch (err) {
@@ -250,12 +251,12 @@ async function handleAssetFile(file) {
   setStudioStatus('Uploading image…');
   try {
     const dataBase64 = await readFileAsDataUrl(file);
-    const data = await api('/api/templates/assets', { template: path, filename: file.name, dataBase64 });
+    await api('/api/templates/assets', { template: path, filename: file.name, dataBase64 });
     await hooks.loadState();
-    await loadStudioTemplate({ force: true });
+    await loadStudioTemplate({ force: true, preserveEdits: true });
     await refreshPreview();
-    setStudioStatus('Uploaded ' + data.filename, 'ok');
-    toast('Added ' + data.filename + ' (cid:' + data.cid + ')', 'ok');
+    setStudioStatus(state.studioDirty ? 'Image uploaded. Unsaved changes.' : 'Image uploaded.', 'ok');
+    toast('Image uploaded. Click Insert, then Save HTML to update the preview.', 'ok');
   } catch (err) {
     setStudioStatus(err.message, 'bad');
     toast(err.message, 'bad');
@@ -278,7 +279,7 @@ async function deleteAsset(filename) {
   try {
     await api('/api/templates/assets/delete', { template: path, filename });
     await hooks.loadState();
-    await loadStudioTemplate({ force: true });
+    await loadStudioTemplate({ force: true, preserveEdits: true });
     await refreshPreview();
     toast('Removed ' + filename, 'ok');
   } catch (err) {

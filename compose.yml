@@ -14,6 +14,7 @@ services:
       MAILROOM_PASSWORD: "${MAILROOM_PASSWORD:-${GUI_PASSWORD:-}}"
       MAILROOM_PASSWORD_HASH: "${MAILROOM_PASSWORD_HASH:-}"
       MAILROOM_ALLOW_INSECURE: "1"
+      # Set to 1 only behind a reverse proxy you control; see MAILROOM_TRUST_PROXY in the README.
       MAILROOM_TRUST_PROXY: "${MAILROOM_TRUST_PROXY:-0}"
       # Unset values are omitted so settings saved in the app survive restarts.
       MAILROOM_PUBLIC_URL:

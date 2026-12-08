@@ -106,7 +106,9 @@ MAILROOM_PASSWORD='choose-a-strong-password' docker compose up -d --build
 ```
 
 You can also supply `MAILROOM_PASSWORD_HASH`. For remote access, put a trusted
-TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`.
+TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`
+(Compose passes it through; it defaults to `0`). Without it every visitor looks
+like the proxy, so one client's failed logins lock out everyone. Only enable it when a proxy you control always sets `X-Forwarded-For`.
 
 ## HTTPS and network exposure
 
@@ -127,7 +129,7 @@ npm start
 | `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the GUI password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
 | `MAILROOM_PASSWORD` | unset | Plaintext GUI password; still supported, hashed in memory at login time |
 | `MAILROOM_SESSION_TTL_SECONDS` | `43200` (12 h) | How long a login lasts; the cookie and the server-side session both expire then |
-| `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (login throttling) |
+| `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (per-client login throttling; the last address in the header is used) |
 | `MAILROOM_TLS_CERT` | unset | Path to a PEM certificate (chain included if needed) |
 | `MAILROOM_STATE_DIR` | package directory for data, templates and logs | Absolute path to a durable service directory, shared by the CLI and browser |
 | `MAILROOM_TLS_KEY` | unset | Path to the matching PEM private key |
@@ -584,7 +586,10 @@ Supported SMTP environment variables:
   startup is refused before the port opens.
 - The GUI password is never compared in plaintext: it is checked as a salted
   scrypt hash (`MAILROOM_PASSWORD_HASH`, or `MAILROOM_PASSWORD` hashed in memory)
-  with a constant-time comparison, and login attempts are throttled per client.
+  with a constant-time comparison, and login attempts are throttled: 8 failures a
+  minute per client address, and 60 across all addresses (during which even a
+  correct password waits). Behind a reverse proxy, set `MAILROOM_TRUST_PROXY=1`
+  so the per-client limit sees the real address instead of the proxy's.
 - The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` whenever the
   browser connected over HTTPS (Mailroom's own TLS, or a trusted proxy with
   `MAILROOM_TRUST_PROXY=1`); on loopback HTTP it omits `Secure` so local use

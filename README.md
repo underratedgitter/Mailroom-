@@ -232,9 +232,13 @@ Uploads create a new template; an existing name is not overwritten. You can also
 create, duplicate, delete, or edit template HTML and upload/delete inline
 images (PNG, JPG, GIF, WEBP up to 5 MB) directly in the Template studio tab. A
 folder next to a template named `<template>-assets/` (for example,
-`bcci-connect-v2-assets/`) is picked up automatically and its images attached
-inline with `cid:` (Gmail blocks `data:` URIs). Bundled templates include
-`bcci-connect-v2.html`, `bcci-connect.html`, and `bcci-membership.html`.
+`newsletter-assets/`) is picked up automatically and its images attached
+inline with `cid:` (Gmail blocks `data:` URIs). The package and the Docker image
+bundle only two generic examples, `example-newsletter.html` and
+`example-announcement.html`. Your own templates stay in your `templates/`
+folder: `package.json` `files` and `.dockerignore` leave out everything except
+`templates/example-*`, so they are never published or baked into an image. With
+Compose or `docker run`, mount your folder at `/app/templates` as shown above.
 
 **Recipients** — a saved `data/*.csv`, a CSV you upload, or addresses pasted straight in:
 
@@ -297,10 +301,9 @@ one campaign runs at a time, so a scheduled send waits for any manual run to fin
 ```bash
 npm run send -- \
   --csv data/recipients.example.csv \
-  --html templates/bcci-connect-v2.html \
-  --assets-dir templates/bcci-connect-v2-assets \
-  --subject "BCCI Connect | November" \
-  --campaign bcci-connect-nov-2026 \
+  --html templates/example-newsletter.html \
+  --subject "Monthly update | November" \
+  --campaign monthly-update-nov-2026 \
   --send
 ```
 
@@ -327,8 +330,8 @@ browser, where the queue and its history can be seen.
   server reports a quota or `5.4.5` error, and the campaign resumes where it
   stopped the next day. For lists beyond a few hundred, use a provider built for
   bulk (Postmark, SES, SendGrid, Mailgun) rather than a mailbox.
-- **Keep messages small.** Inline images travel with every message; bundled
-  templates with inlined images range from ~70 KB to ~800 KB per recipient, so
+- **Keep messages small.** Inline images travel with every message; templates
+  with inlined images can reach ~800 KB per recipient, so
   large runs add up in upload bandwidth. Cut image weight (or host them) before
   a big run.
 - **A broken link stops the run.** After 10 consecutive connection-level
@@ -563,7 +566,7 @@ src/lib/errors.mjs      typed HTTP error helpers and safe error formatting
 src/lib/mailer.mjs      SMTP rules (TLS, From, app-password cleanup), unsubscribe/Message-ID headers & token rotation
 src/routes/             modular HTTP/SSE handlers (bounces, campaigns, recipients, schedule, send, settings, suppression, templates)
 public/                 the browser UI (HTML, styles, and modular ES scripts in public/js/)
-templates/              HTML templates + their image folders
+templates/              your HTML templates + image folders; only example-* ship in the package and image
 data/                   recipient CSVs, suppressed.csv (data/recipients.example.csv tracked)
 logs/                   send log (sent.jsonl) and schedule queue (schedule.json)
 test/                   node:test suite (npm test)

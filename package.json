@@ -11,7 +11,7 @@
     "bin",
     "src",
     "public",
-    "templates",
+    "templates/example-*",
     "README.md",
     "CHANGELOG.md",
     "SECURITY.md"

@@ -1,4 +1,4 @@
-import { httpError } from '../lib/errors.mjs';
+import { badRequest, httpError } from '../lib/errors.mjs';
 import { routes as bounceRoutes } from './bounces.mjs';
 import { routes as campaignRoutes } from './campaigns.mjs';
 import { routes as recipientRoutes } from './recipients.mjs';
@@ -112,12 +112,12 @@ export async function readJson(req, limit = 2 * 1024 * 1024) {
   try {
     body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw new Error('Invalid JSON body');
+    throw badRequest('Invalid JSON body');
   }
   // Every route reads fields off the result, so null, arrays and scalars
   // would surface as a TypeError and a 500.
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    throw new Error('Invalid JSON body: expected an object');
+    throw badRequest('Invalid JSON body: expected an object');
   }
   return /** @type {Record<string, unknown>} */ (body);
 }

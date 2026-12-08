@@ -536,10 +536,15 @@ function handleRequest(req, res) {
       res.end();
       return;
     }
-    const message = errMsg(err);
-    const code = errStatus(err) || (/not allowed|not found|required|invalid|no valid|no data rows|unclosed quote|expected|too long/i.test(message) ? 400 : 500);
-    if (code >= 500) console.error('[gui] request failed:', message);
-    fail(res, code, message);
+    const status = errStatus(err);
+    // Typed errors (httpError) carry a message meant for the client. Anything
+    // else is unexpected and may name paths or internals: log it, say nothing.
+    if (status) {
+      if (status >= 500) console.error('[gui] request failed:', errMsg(err));
+      return fail(res, status, errMsg(err));
+    }
+    console.error('[gui] request failed:', errMsg(err));
+    fail(res, 500, 'Internal server error');
   });
 }
 

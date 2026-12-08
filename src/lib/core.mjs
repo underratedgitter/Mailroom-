@@ -11,7 +11,7 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { workspaceRoot } from './config.mjs';
 import nodemailer from 'nodemailer';
 import { resolveSmtpConfig, bulkFields, addressDomain, unsubscribeLink } from './mailer.mjs';
-import { errMsg, errCode } from './errors.mjs';
+import { badRequest, errMsg, errCode } from './errors.mjs';
 
 /** @typedef {import('./mailer.mjs').SmtpConfig} SmtpConfig */
 /** @typedef {Record<string, string> & { _email: string, _name: string, _company: string }} Recipient */
@@ -111,11 +111,11 @@ export function parseCsv(raw) {
     if (ch !== '\r') field += ch;
   }
   // An open quote would otherwise absorb every remaining row into one field.
-  if (quoted) throw new Error(`Unclosed quote starting on line ${quoteLine}`);
+  if (quoted) throw badRequest(`Unclosed quote starting on line ${quoteLine}`);
   row.push(field);
   if (row.some((c) => c.trim() !== '')) rows.push(row);
 
-  if (rows.length < 2) throw new Error('CSV has no data rows');
+  if (rows.length < 2) throw badRequest('CSV has no data rows');
 
   const headers = rows[0].map((h) => h.trim().toLowerCase());
   return rows.slice(1).map((cells) => {

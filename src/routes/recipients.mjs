@@ -22,7 +22,7 @@ import {
   templateVariables,
   uncertainAddresses,
 } from '../lib/core.mjs';
-import { errMsg } from '../lib/errors.mjs';
+import { badRequest, errMsg } from '../lib/errors.mjs';
 import { unsubscribeLink } from '../lib/mailer.mjs';
 import { intParam, paginate } from './index.mjs';
 import { assetsDirFor, realRoot, rel, safePath } from './templates.mjs';
@@ -84,7 +84,7 @@ export function resolveInput(body, state) {
   const templatePath = safePath(body.html, state, { roots: [state.templateDir], ext: ['.html', '.htm'] });
   const assetsDir = assetsDirFor(templatePath, state);
   const subject = String(body.subject ?? '').trim();
-  if (!subject) throw new Error('Subject is required');
+  if (!subject) throw badRequest('Subject is required');
 
   const limit = Number(body.limit);
   const options = { limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : Infinity };
@@ -94,12 +94,12 @@ export function resolveInput(body, state) {
   const csvPath = raw ? null : safePath(body.csv, state, { roots: [state.dataDir], ext: ['.csv'] });
   const parsed = csvPath ? recipientsFromFile(csvPath, options) : parseRecipientsText(raw, options);
   if (!parsed.recipients.length) {
-    throw new Error(raw ? 'No valid email addresses in the pasted list' : 'No valid email addresses found in this CSV');
+    throw badRequest(raw ? 'No valid email addresses in the pasted list' : 'No valid email addresses found in this CSV');
   }
 
   const campaignId = String(body.campaign ?? '').trim();
-  if (subject.length > 300) throw new Error('Subject is too long (300 characters max)');
-  if (campaignId.length > 120) throw new Error('Campaign name is too long (120 characters max)');
+  if (subject.length > 300) throw badRequest('Subject is too long (300 characters max)');
+  if (campaignId.length > 120) throw badRequest('Campaign name is too long (120 characters max)');
   const history = readLog(state.logPath);
 
   return {

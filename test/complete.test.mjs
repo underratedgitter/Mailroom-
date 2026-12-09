@@ -548,3 +548,12 @@ test('compose.yml and UI expose readiness, webhook, DNS, preview, and paging con
     assert.ok(html.includes(`id="${id}"`), `Missing #${id} in public/index.html`);
   }
 });
+
+test('an unsubscribe secret containing a comma still verifies its own tokens', () => {
+  const secret = 'part1,part2';
+  const token = signUnsubscribeToken('reader@example.com', secret);
+  assert.deepEqual(verifyUnsubscribeToken(token, secret), { email: 'reader@example.com' });
+  // Only the previous-secret list is comma separated.
+  const old = signUnsubscribeToken('reader@example.com', 'old-one');
+  assert.deepEqual(verifyUnsubscribeToken(old, secret, 'older, old-one'), { email: 'reader@example.com' });
+});

@@ -175,7 +175,7 @@ console.log('────');
 console.log(`  host      ${cfg.host}:${cfg.port} (${cfg.secure ? 'implicit TLS' : 'STARTTLS required'})`);
 console.log(`  user      ${cfg.user || '(not set)'}`);
 console.log(`  from      ${cfg.from}`);
-console.log(`  password  ${cfg.pass ? `${cfg.pass.slice(0, 2)}${'•'.repeat(8)}` : '(not set)'}`);
+console.log(`  password  ${cfg.pass ? '(set)' : '(not set)'}`);
 console.log(`  recipients ${recipients.length}${alreadySentCount ? ` (${alreadySentCount} already sent, will skip)` : ''}`);
 console.log(`  delay     ${delayMs}ms between sends`);
 console.log(`  ceiling   ${limits.perHour ? `${limits.perHour} messages/hour` : 'no hourly limit'}${limits.perDomainPerHour ? `, ${limits.perDomainPerHour} per domain` : ''}${limits.perDay ? `, ${limits.perDay}/day` : ''}`);

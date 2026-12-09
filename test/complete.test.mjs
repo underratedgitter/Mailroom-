@@ -94,6 +94,36 @@ test('inspectSenderDns checks MX, SPF, DMARC, and DKIM with lookup limits and ad
   assert.match(revoked.checks.dkim.detail, /Revoked/i);
 });
 
+const dnsFor = (spf, dkim) => ({
+  resolveMx: async () => [{ exchange: 'mx.example.com', priority: 10 }],
+  resolveTxt: async (host) => {
+    if (host === 'example.com') return [[spf]];
+    if (host === '_dmarc.example.com') return [['v=DMARC1; p=reject']];
+    if (host === 'mail._domainkey.example.com') return [[dkim]];
+    return [];
+  },
+});
+const GOOD_KEY = 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA';
+
+test('an SPF record that ends in a bare "all" is rejected like "+all"', async () => {
+  for (const spf of ['v=spf1 all', 'v=spf1 ip4:192.0.2.1 all', 'v=spf1 include:_spf.example.net +all']) {
+    const report = await inspectSenderDns('news@example.com', { selector: 'mail', ...dnsFor(spf, GOOD_KEY) });
+    assert.equal(report.checks.spf.ok, false, spf);
+    assert.equal(report.ok, false, spf);
+  }
+  for (const spf of ['v=spf1 ip4:192.0.2.1 -all', 'v=spf1 ~all', 'v=spf1 include:_spf.example.net ?all', 'v=spf1 include:small.example -all']) {
+    const report = await inspectSenderDns('news@example.com', { selector: 'mail', ...dnsFor(spf, GOOD_KEY) });
+    assert.equal(report.checks.spf.ok, true, spf);
+  }
+});
+
+test('a DKIM key published with folding whitespace is still a key, not a revoked one', async () => {
+  const folded = 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0B AQEFAAOCAQ8AMIIBCgKC AQEA';
+  const report = await inspectSenderDns('news@example.com', { selector: 'mail', ...dnsFor('v=spf1 -all', folded) });
+  assert.equal(report.checks.dkim.ok, true, report.checks.dkim.detail);
+  assert.equal(report.ok, true);
+});
+
 test('POST /api/settings/dns validates input and exposes DNS pre-flight checks', async (t) => {
   const server = await startServer();
   t.after(server.stop);

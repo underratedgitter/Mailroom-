@@ -111,6 +111,11 @@ test('parseRecipientsText takes quotes off a display name and keeps the commas i
   ]);
 });
 
+test('parseRecipientsText strips a matching pair of quotes only, so a quoted nickname stays whole', () => {
+  const { recipients } = parseRecipientsText('Pat "PJ" <pj@example.com>\nMary \'Mae\' <mae@example.com>');
+  assert.deepEqual(recipients.map((r) => r._name), ['Pat "PJ"', "Mary 'Mae'"]);
+});
+
 test('recipientsToCsv round-trips through parseRecipients', () => {
   const original = [{ _email: 'a@b.co', _name: 'Shah, Priya', _company: 'Sun "Sunrise"' }];
   const parsed = parseRecipients(recipientsToCsv(original));
@@ -974,6 +979,12 @@ test('a value that starts with an apostrophe before a formula character survives
   const originals = [{ _email: 'a@example.com', _name: "'=Prefixed", _company: "'+91 98765" }];
   const { recipients } = parseRecipients(recipientsToCsv(originals));
   assert.deepEqual(recipients.map((r) => [r._name, r._company]), [["'=Prefixed", "'+91 98765"]]);
+});
+
+test('several leading apostrophes before a formula character survive a save and reload', () => {
+  const originals = [{ _email: 'a@example.com', _name: "''=Twice", _company: "'''-5" }];
+  const { recipients } = parseRecipients(recipientsToCsv(originals));
+  assert.deepEqual(recipients.map((r) => [r._name, r._company]), [["''=Twice", "'''-5"]]);
 });
 
 test('a saved recipient list cannot carry a spreadsheet formula, and reads back unchanged', () => {

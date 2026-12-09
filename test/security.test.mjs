@@ -524,3 +524,21 @@ test('every non-public route in src/routes returns 401 without a session', async
     assert.equal(res.status, 401, `${def.method} ${target} (${def.file}) must require auth`);
   }
 });
+
+test('parallel wrong passwords cannot get past the per-client cap', async (t) => {
+  const server = await startServer({ env: { MAILROOM_PASSWORD: 'secret-pass' } });
+  t.after(server.stop);
+
+  const statuses = (await Promise.all(Array.from({ length: 20 }, () => post(server.base, '/api/login', { password: 'bad' }))))
+    .map((res) => res.status);
+  assert.equal(statuses.filter((s) => s === 401).length, 8);
+  assert.equal(statuses.filter((s) => s === 429).length, 12);
+});
+
+test('successful logins do not use up the cross-address failure budget', async (t) => {
+  const server = await startServer({ env: { MAILROOM_PASSWORD: 'secret-pass', MAILROOM_TRUST_PROXY: '1' } });
+  t.after(server.stop);
+
+  const from = (n, password) => post(server.base, '/api/login', { password }, { 'x-forwarded-for': `198.51.100.${n}` });
+  for (let n = 1; n <= 70; n++) assert.equal((await from(n, 'secret-pass')).status, 200, `login ${n}`);
+});

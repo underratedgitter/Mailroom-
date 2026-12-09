@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync, readdirSync, existsSync, realpathSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ import {
   defaultLogPath,
   linkWarnings,
   defaultSuppressionPath,
+  lockCampaign,
 } from '../src/lib/core.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
@@ -858,6 +859,48 @@ test('a lock left by a process that is gone does not block a campaign', async ()
 
     writeFileSync(lock, 'not json');
     assert.equal((await runCampaign(campaignOptions(dir, { send: async () => ({ success: true }) }))).sent, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('two processes finding the same stale lock cannot both take it', () => {
+  const dir = workDir();
+  const realKill = process.kill;
+  /** @type {(() => void) | undefined} */
+  let faster;
+  try {
+    const gone = spawnSync(process.execPath, ['-e', '0']);
+    const logPath = join(dir, 'sent.jsonl');
+    writeFileSync(`${logPath}.lock`, JSON.stringify({ pid: gone.pid, token: 'old', at: new Date().toISOString() }));
+    // While this caller decides the lock is stale, another process takes it first.
+    process.kill = (pid, signal) => {
+      process.kill = realKill;
+      faster = lockCampaign(logPath);
+      return realKill(pid, signal);
+    };
+    assert.throws(() => lockCampaign(logPath), /already sending/);
+    assert.ok(faster, 'the faster process held the lock');
+    assert.equal(JSON.parse(readFileSync(`${logPath}.lock`, 'utf8')).pid, process.pid);
+  } finally {
+    process.kill = realKill;
+    faster?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a takeover marker left by a process that died mid-takeover does not block the lock', async () => {
+  const dir = workDir();
+  try {
+    const gone = spawnSync(process.execPath, ['-e', '0']);
+    const lock = join(dir, 'sent.jsonl.lock');
+    writeFileSync(lock, JSON.stringify({ pid: gone.pid, token: 'old', at: new Date().toISOString() }));
+    const marker = `${lock}.takeover`;
+    writeFileSync(marker, String(gone.pid));
+    const old = new Date(Date.now() - 60000);
+    utimesSync(marker, old, old);
+    assert.equal((await runCampaign(campaignOptions(dir, { send: async () => ({ success: true }) }))).sent, 1);
+    assert.equal(existsSync(marker), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

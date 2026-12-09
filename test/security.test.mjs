@@ -180,6 +180,15 @@ test('login attempts are throttled per client', async (t) => {
   assert.equal((await post(server.base, '/api/login', { password: 'secret-pass' })).status, 429);
 });
 
+test('failed logins from many addresses are throttled together', async (t) => {
+  const server = await startServer({ env: { MAILROOM_PASSWORD: 'secret-pass', MAILROOM_TRUST_PROXY: '1' } });
+  t.after(server.stop);
+
+  const from = (n, password) => post(server.base, '/api/login', { password }, { 'x-forwarded-for': `198.51.100.${n}` });
+  for (let n = 1; n <= 60; n++) assert.equal((await from(n, 'bad')).status, 401, `attempt ${n}`);
+  assert.equal((await from(100, 'secret-pass')).status, 429);
+});
+
 // ── CSRF ─────────────────────────────────────────────────────────────
 test('state-changing requests marked cross-site by the browser are refused', async (t) => {
   const server = await startServer();

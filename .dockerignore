@@ -16,3 +16,6 @@ coverage
 .git
 .gitignore
 .DS_Store
+# Ship only the generic example templates; your own live in the mounted templates/ folder.
+templates/*
+!templates/example-*

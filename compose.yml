@@ -14,6 +14,7 @@ services:
       MAILROOM_PASSWORD: "${MAILROOM_PASSWORD:-${GUI_PASSWORD:-}}"
       MAILROOM_PASSWORD_HASH: "${MAILROOM_PASSWORD_HASH:-}"
       MAILROOM_ALLOW_INSECURE: "1"
+      # Set to 1 only behind a reverse proxy you control; see MAILROOM_TRUST_PROXY in the README.
       MAILROOM_TRUST_PROXY: "${MAILROOM_TRUST_PROXY:-0}"
       # Unset values are omitted so settings saved in the app survive restarts.
       MAILROOM_PUBLIC_URL:
@@ -35,7 +36,9 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      # Same probe as the Dockerfile's, against /api/ready: it follows
+      # MAILROOM_TLS_CERT/MAILROOM_TLS_KEY and tolerates a self-signed certificate.
+      test: ["CMD", "node", "-e", "const tls=!!(process.env.MAILROOM_TLS_CERT&&process.env.MAILROOM_TLS_KEY);const mod=require(tls?'node:https':'node:http');const port=process.env.GUI_PORT||4173;mod.get({host:'127.0.0.1',port,path:'/api/ready',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

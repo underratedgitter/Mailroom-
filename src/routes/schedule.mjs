@@ -34,6 +34,8 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
 // The queue lives in a JSON file next to the send log, so a restart keeps it.
 // Each entry stores its recipients at the moment it was scheduled: editing a
 // CSV later cannot change what a queued send will do.
+// Set by the CSV reader from the email, name and company columns; every other column is a merge field.
+const RECIPIENT_ALIASES = new Set(['_email', '_name', '_company']);
 const scheduleStatuses = new Set(['pending', 'sending', 'sent', 'missed', 'cancelled', 'failed']);
 /** @type {{ path: string, stamp: string | null, healthy: boolean } | null} */
 let lastQueueCheck = null;
@@ -395,7 +397,7 @@ export const routes = [
           company: r._company,
           // The other CSV columns, so {{column}} in the template and subject
           // renders the same when the entry fires as it did in the preview.
-          fields: Object.fromEntries(Object.entries(r).filter(([key]) => !key.startsWith('_'))),
+          fields: Object.fromEntries(Object.entries(r).filter(([key]) => !RECIPIENT_ALIASES.has(key))),
         })),
         status: 'pending',
         error: null,

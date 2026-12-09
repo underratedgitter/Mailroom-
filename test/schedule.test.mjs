@@ -382,6 +382,30 @@ test('a scheduled send keeps the custom CSV columns the preview showed', async (
   assert.match(String(sink.messages[0].data), /Subject: Hello Treasurer/);
 });
 
+test('a scheduled send keeps a custom column whose name starts with an underscore', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  const csv = `${dirname(CSV)}/underscore.csv`;
+  writeFileSync(join(ROOT, csv), 'email,name,company,_ref\nrep@example.com,Rep,Acme,R-42\n');
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const body = scheduleBody({ csv, subject: 'Ref {{_ref}}', campaign: 'underscore-columns' });
+  const preview = await post(base, '/api/preview', body);
+  assert.equal(preview.data.subject, 'Ref R-42');
+
+  const created = await post(base, '/api/schedule', { ...body, at: new Date(Date.now() + 1200).toISOString() });
+  assert.equal(created.status, 201);
+  const done = await waitForStatus(base, created.data.entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'sent');
+  assert.match(String(sink.messages[0].data), /Subject: Ref R-42/);
+});
+
 test('the already-sent count only counts addresses that are in this list', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mailroom-count-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

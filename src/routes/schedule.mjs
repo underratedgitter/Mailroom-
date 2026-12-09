@@ -200,7 +200,14 @@ async function fireScheduled(entry, state) {
         entry.interrupted = true;
       }
     } else {
-      entry.status = summary?.error || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
+      // The run ended early on its own (a fatal SMTP reply, or too many
+      // transport failures in a row) with recipients never attempted.
+      const haltedEarly = Boolean(summary?.stopped) && (summary?.remaining || 0) > 0;
+      entry.status = summary?.error || haltedEarly || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
+      if (haltedEarly && !summary?.error) {
+        const fatal = [...job.events].reverse().find((event) => event.type === 'fatal');
+        entry.error = fatal && 'error' in fatal ? String(fatal.error) : 'The run stopped before every recipient was attempted';
+      }
     }
     if (summary?.error) entry.error = summary.error;
   } catch (err) {

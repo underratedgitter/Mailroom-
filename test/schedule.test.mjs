@@ -538,3 +538,23 @@ test('pending and missed schedules can be rescheduled and reject past times or f
 
   assert.equal((await post(server.base, `/api/schedule/${pastMissed.id}/reschedule`, { at: new Date(Date.now() + 60_000).toISOString() })).status, 409);
 });
+
+test('a scheduled run the server stops part-way is recorded as failed, not sent', async (t) => {
+  let mails = 0;
+  const sink = await startSmtpSink({ mail: () => (++mails === 2 ? '550 5.4.5 Daily user sending limit exceeded' : null) });
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+  const created = await post(base, '/api/schedule', scheduleBody({ at: new Date(Date.now() + 60_000).toISOString(), campaign: 'cut-short' }));
+  assert.equal((await post(base, `/api/schedule/${created.data.entry.id}/run`, {})).status, 202);
+
+  const done = await waitForStatus(base, created.data.entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /sending limit/);
+  assert.equal(done.result.sent, 1);
+});

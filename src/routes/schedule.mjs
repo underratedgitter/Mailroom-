@@ -446,10 +446,10 @@ export const routes = [
       }
 
       if (schedulerPaused) return fail(409, 'The scheduler is paused. Restart with scheduling enabled to send.');
+      if (entry.status === 'sending') return fail(409, 'That campaign is sending already');
       if (entry.status !== 'pending' && entry.status !== 'missed') {
         return fail(409, `Cannot send a campaign that is ${entry.status}`);
       }
-      if (entry.status === 'sending') return fail(409, 'That campaign is sending already');
       if (runningJob()) return fail(409, 'A campaign is already running');
       entry.at = new Date().toISOString();
       entry.status = 'pending';

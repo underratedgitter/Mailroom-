@@ -305,6 +305,28 @@ test('a pending schedule can be cancelled or run immediately', async (t) => {
   assert.equal(log.includes('run-now'), true);
 });
 
+test('a cancelled schedule cannot be run from a stale page', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const at = new Date(Date.now() + 60_000).toISOString();
+  const cancelled = await post(base, '/api/schedule', scheduleBody({ at, campaign: 'stale-tab' }));
+  const id = cancelled.data.entry.id;
+  assert.equal((await post(base, `/api/schedule/${id}/cancel`, {})).status, 200);
+
+  // A stale page may still offer "Send now" for a campaign cancelled elsewhere.
+  assert.equal((await post(base, `/api/schedule/${id}/run`, {})).status, 409);
+  await wait(400);
+  assert.equal((await get(base, '/api/schedule')).data.entries.find((entry) => entry.id === id).status, 'cancelled');
+  assert.equal(sink.messages.length, 0);
+});
+
 test('the scheduler rejects a time in the past and a missing subject', async (t) => {
   const server = await startServer();
   t.after(server.stop);

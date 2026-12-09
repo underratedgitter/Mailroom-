@@ -102,6 +102,15 @@ test('parseRecipientsText accepts the forms the paste box documents', () => {
   );
 });
 
+test('parseRecipientsText takes quotes off a display name and keeps the commas inside it', () => {
+  const { recipients } = parseRecipientsText('"Shah, Priya" <priya@example.com>\n\'Raj Patel\' <raj@example.com>\n"Ops" <ops@example.com>');
+  assert.deepEqual(recipients.map((r) => [r._email, r._name]), [
+    ['priya@example.com', 'Shah, Priya'],
+    ['raj@example.com', 'Raj Patel'],
+    ['ops@example.com', 'Ops'],
+  ]);
+});
+
 test('recipientsToCsv round-trips through parseRecipients', () => {
   const original = [{ _email: 'a@b.co', _name: 'Shah, Priya', _company: 'Sun "Sunrise"' }];
   const parsed = parseRecipients(recipientsToCsv(original));
@@ -959,6 +968,12 @@ test('parseCsv refuses an unclosed quote instead of swallowing the rows after it
   assert.throws(() => parseRecipients(csv), /Unclosed quote starting on line 3/);
   // A quote that closes after spanning lines is fine.
   assert.equal(parseCsv('email,note\na@b.co,"one\ntwo"\nb@b.co,x\n').length, 2);
+});
+
+test('a value that starts with an apostrophe before a formula character survives a save and reload', () => {
+  const originals = [{ _email: 'a@example.com', _name: "'=Prefixed", _company: "'+91 98765" }];
+  const { recipients } = parseRecipients(recipientsToCsv(originals));
+  assert.deepEqual(recipients.map((r) => [r._name, r._company]), [["'=Prefixed", "'+91 98765"]]);
 });
 
 test('a saved recipient list cannot carry a spreadsheet formula, and reads back unchanged', () => {

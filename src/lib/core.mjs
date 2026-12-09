@@ -232,7 +232,7 @@ export function parseRecipientsText(text, { limit = Infinity } = {}) {
     const single = line.match(/^(.*?)<([^>]+)>\s*$/);
     const angled = single && !single[1].includes('<') ? single : null;
     const parts = angled
-      ? [angled[2].trim(), angled[1].replace(/^["']|["']$/g, '').trim(), '']
+      ? [angled[2].trim(), angled[1].trim().replace(/^["']|["']$/g, '').trim(), '']
       : line.split(/\s*[,;\t]\s*/).filter((part) => part !== '');
 
     records.push({ _email: parts[0] || '', _name: parts[1] || '', _company: parts[2] || '' });
@@ -253,14 +253,14 @@ export function recipientsFromFile(csvPath, options = {}) {
 // formula when opened in a spreadsheet. Saved lists mark such cells with a
 // leading apostrophe, which spreadsheets render as plain text, and reading back
 // takes that apostrophe off.
-const FORMULA_START = /^[ \t]*[=+\-@]|^[\t\r]/;
+const FORMULA_START = /^'?[ \t]*[=+\-@]|^'?[\t\r]/;
 /** @param {string} value */
 const neutralise = (value) => {
   const text = String(value ?? '');
   return FORMULA_START.test(text) ? `'${text}` : text;
 };
 /** @param {string} value */
-const restore = (value) => (/^'(?:[ \t]*[=+\-@]|[\t\r])/.test(value) ? value.slice(1) : value);
+const restore = (value) => (value.startsWith("'") && FORMULA_START.test(value.slice(1)) ? value.slice(1) : value);
 
 /** @param {unknown} value */
 const csvCell = (value) => {

@@ -30,6 +30,9 @@ import {
   linkWarnings,
   defaultSuppressionPath,
   lockCampaign,
+  isTransient,
+  isFatal,
+  isHardBounce,
 } from '../src/lib/core.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
@@ -904,6 +907,33 @@ test('a takeover marker left by a process that died mid-takeover does not block 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('SMTP failures are classified by their structured fields before any message text', () => {
+  const rcpt = { code: 'EENVELOPE', command: 'RCPT TO' };
+  // Retry: a connection-level code or a 4xx reply, and never a 5xx that merely echoes "421".
+  assert.equal(isTransient({ error: 'x', responseCode: 421 }), true);
+  assert.equal(isTransient({ error: 'x', code: 'ECONNRESET' }), true);
+  assert.equal(isTransient('Connection timeout'), true);
+  assert.equal(isTransient({ error: '550 rate421@example.com', responseCode: 550 }), false);
+  assert.equal(isTransient({ error: 'rate limited', code: 'EENVELOPE' }), false);
+  assert.equal(isTransient({ error: 'x', code: 'EAUTH' }), false);
+  assert.equal(isTransient('mailbox unavailable'), false);
+
+  // Halt the run: bad credentials or an account-wide limit, but not one recipient's full mailbox.
+  assert.equal(isFatal({ error: 'x', code: 'EAUTH' }), true);
+  assert.equal(isFatal({ error: '550 5.4.5 Daily user sending limit exceeded', command: 'DATA', responseCode: 550 }), true);
+  assert.equal(isFatal({ error: '552 over quota', ...rcpt }), false);
+
+  // Suppress: the recipient's server says the mailbox cannot exist (5.1.x) or is disabled (5.2.1), at RCPT only.
+  const bounce = (responseCode, response, extra = rcpt) => isHardBounce({ ...extra, responseCode, response });
+  assert.equal(bounce(550, '550 5.1.1 no such user'), true);
+  assert.equal(bounce(550, '550-5.1.1 The email account does not exist\n550 5.1.1 more'), true);
+  assert.equal(bounce(550, '550 5.2.1 mailbox disabled'), true);
+  assert.equal(bounce(550, '550 5.7.1 blocked by policy'), false);
+  assert.equal(bounce(552, '552 5.2.2 mailbox full'), false);
+  assert.equal(bounce(450, '450 4.1.1 try again later'), false);
+  assert.equal(bounce(550, '550 5.1.1 x', { command: 'DATA' }), false);
 });
 
 test('the default log and suppression paths belong to the install, not the working directory', () => {

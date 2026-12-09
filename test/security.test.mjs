@@ -8,7 +8,7 @@ import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CSV, startServer, expectStartupFailure, post, get, wait } from './helpers/server.mjs';
-import { hashPassword, verifyPassword } from '../src/lib/auth.mjs';
+import { createSessionStore, hashPassword, verifyPassword } from '../src/lib/auth.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(ROOT, 'public');
@@ -120,6 +120,19 @@ test('a session stops working once its lifetime has passed', async (t) => {
 
   await wait(1300);
   assert.equal((await get(server.base, '/api/state', { cookie: session })).status, 401);
+});
+
+test('the session store drops the oldest session at capacity and forgets an expired one', (t) => {
+  const store = createSessionStore({ ttlMs: 1000, maxSessions: 2 });
+  const [first, second, third] = [store.create(), store.create(), store.create()];
+  assert.equal(store.has(first), false);
+  assert.equal(store.has(second) && store.has(third), true);
+  assert.equal(store.has(''), false);
+
+  const later = Date.now() + 1001;
+  t.mock.method(Date, 'now', () => later);
+  assert.equal(store.has(second), false);
+  assert.equal(store.has(third), false);
 });
 
 test('logout destroys the session on the server and clears the cookie', async (t) => {

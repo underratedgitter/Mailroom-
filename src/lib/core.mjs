@@ -75,9 +75,11 @@ function smtpErrFields(err) {
  */
 export function parseCsv(raw) {
   const text = String(raw).replace(/^\uFEFF/, '');
-  const delimiter = text.includes('\t') && !text.includes(',')
+  const header = text.split('\n')[0];
+  const count = (/** @type {string} */ ch) => header.split(ch).length - 1;
+  const delimiter = count('\t') > count(',') && count('\t') >= count(';')
     ? '\t'
-    : (text.split('\n')[0].match(/;/g) || []).length > (text.split('\n')[0].match(/,/g) || []).length
+    : count(';') > count(',')
       ? ';'
       : ',';
 
@@ -226,7 +228,9 @@ export function parseRecipientsText(text, { limit = Infinity } = {}) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
 
-    const angled = line.match(/^(.*?)<([^>]+)>\s*$/);
+    // A name part that holds another <address> means several entries share the line.
+    const single = line.match(/^(.*?)<([^>]+)>\s*$/);
+    const angled = single && !single[1].includes('<') ? single : null;
     const parts = angled
       ? [angled[2].trim(), angled[1].replace(/^["']|["']$/g, '').trim(), '']
       : line.split(/\s*[,;\t]\s*/).filter((part) => part !== '');

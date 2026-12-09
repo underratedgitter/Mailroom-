@@ -1055,3 +1055,16 @@ test('formatReportCsv neutralises spreadsheet formula cells and escapes RFC 4180
     + 'b@example.com,"Shah, ""Priya""","\'\tTab\nLine","\'\rCR",ok\n',
   );
 });
+
+test('parseCsv picks a tab delimiter from the header line, so commas in cells do not hide it', () => {
+  const rows = parseCsv('email\tname\tcompany\na@b.co\tPriya\tAcme, Inc.\n');
+  assert.deepEqual(rows, [{ email: 'a@b.co', name: 'Priya', company: 'Acme, Inc.' }]);
+  const parsed = parseRecipients('email\tname\tcompany\na@b.co\tPriya\tAcme, Inc.\n');
+  assert.deepEqual(parsed.recipients.map((r) => r._email), ['a@b.co']);
+});
+
+test('parseRecipientsText counts a line with two named addresses as invalid instead of dropping one', () => {
+  const parsed = parseRecipientsText('Priya <p@example.test>, Bob <b@example.test>\nok@example.test');
+  assert.deepEqual(parsed.recipients.map((r) => r._email), ['ok@example.test']);
+  assert.equal(parsed.invalid, 1);
+});

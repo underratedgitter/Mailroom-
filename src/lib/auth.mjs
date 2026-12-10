@@ -197,6 +197,27 @@ export function createLoginLimiter({ windowMs, maxAttempts, maxTrackedIps = 4096
       if (!attempts.has(ip)) trimExcess();
       attempts.set(ip, hits);
     },
+    /**
+     * Counts an attempt before its outcome is known, so requests arriving
+     * together cannot all pass `isBlocked`. Returns a function that takes
+     * this one attempt back out again.
+     * @param {string} ip
+     * @returns {() => void}
+     */
+    reserve(ip) {
+      const at = Date.now();
+      const hits = recent(ip);
+      hits.push(at);
+      if (!attempts.has(ip)) trimExcess();
+      attempts.set(ip, hits);
+      return () => {
+        const held = attempts.get(ip);
+        const index = held ? held.indexOf(at) : -1;
+        if (!held || index < 0) return;
+        held.splice(index, 1);
+        if (!held.length) attempts.delete(ip);
+      };
+    },
     trackedCount: () => attempts.size,
   };
 }

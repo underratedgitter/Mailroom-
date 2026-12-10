@@ -497,12 +497,24 @@ async function route(req, res) {
     const ip = clientIp(req);
     if (loginLimiter.isBlocked(ip) || globalLoginLimiter.isBlocked(ALL_CLIENTS)) return fail(res, 429, 'Too many attempts — wait a minute');
 
+    // Count the attempt before the slow password check: requests that arrive
+    // together would otherwise all pass the checks above.
+    const releaseClient = loginLimiter.reserve(ip);
+    const releaseAll = globalLoginLimiter.reserve(ALL_CLIENTS);
     const given = typeof body.password === 'string' ? body.password : '';
-    const ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
-      && await verifyPassword(given, await storedHash());
-    loginLimiter.note(ip, ok);
-    if (!ok) globalLoginLimiter.note(ALL_CLIENTS, false);
+    /** @type {boolean} */
+    let ok;
+    try {
+      ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
+        && await verifyPassword(given, await storedHash());
+    } catch (err) {
+      releaseClient();
+      releaseAll();
+      throw err;
+    }
     if (!ok) return fail(res, 401, 'Wrong password');
+    loginLimiter.note(ip, true);
+    releaseAll();
 
     // A new login replaces the session it was made from.
     sessions.delete(sessionOf(req));

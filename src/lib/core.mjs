@@ -75,9 +75,11 @@ function smtpErrFields(err) {
  */
 export function parseCsv(raw) {
   const text = String(raw).replace(/^\uFEFF/, '');
-  const delimiter = text.includes('\t') && !text.includes(',')
+  const header = text.split('\n')[0];
+  const count = (/** @type {string} */ ch) => header.split(ch).length - 1;
+  const delimiter = count('\t') > count(',') && count('\t') >= count(';')
     ? '\t'
-    : (text.split('\n')[0].match(/;/g) || []).length > (text.split('\n')[0].match(/,/g) || []).length
+    : count(';') > count(',')
       ? ';'
       : ',';
 
@@ -226,9 +228,11 @@ export function parseRecipientsText(text, { limit = Infinity } = {}) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
 
-    const angled = line.match(/^(.*?)<([^>]+)>\s*$/);
+    // A name part that holds another <address> means several entries share the line.
+    const single = line.match(/^(.*?)<([^>]+)>\s*$/);
+    const angled = single && !single[1].includes('<') ? single : null;
     const parts = angled
-      ? [angled[2].trim(), angled[1].replace(/^["']|["']$/g, '').trim(), '']
+      ? [angled[2].trim(), angled[1].trim().replace(/^(["'])(.*)\1$/, '$2').trim(), '']
       : line.split(/\s*[,;\t]\s*/).filter((part) => part !== '');
 
     records.push({ _email: parts[0] || '', _name: parts[1] || '', _company: parts[2] || '' });
@@ -249,14 +253,14 @@ export function recipientsFromFile(csvPath, options = {}) {
 // formula when opened in a spreadsheet. Saved lists mark such cells with a
 // leading apostrophe, which spreadsheets render as plain text, and reading back
 // takes that apostrophe off.
-const FORMULA_START = /^[ \t]*[=+\-@]|^[\t\r]/;
+const FORMULA_START = /^'*[ \t]*[=+\-@]|^'*[\t\r]/;
 /** @param {string} value */
 const neutralise = (value) => {
   const text = String(value ?? '');
   return FORMULA_START.test(text) ? `'${text}` : text;
 };
 /** @param {string} value */
-const restore = (value) => (/^'(?:[ \t]*[=+\-@]|[\t\r])/.test(value) ? value.slice(1) : value);
+const restore = (value) => (value.startsWith("'") && FORMULA_START.test(value.slice(1)) ? value.slice(1) : value);
 
 /** @param {unknown} value */
 const csvCell = (value) => {
@@ -884,6 +888,49 @@ function lockIsLive(holder) {
   return holder.pid !== process.pid && processAlive(holder.pid);
 }
 
+// Two processes can find the same lock stale. Removing it is not safe on its
+// own: the slower one would delete the lock the faster one just took. Removal
+// is therefore serialised by a marker file and the lock is judged again under
+// it. A takeover takes microseconds, so an older marker was left by a process
+// that died partway.
+const TAKEOVER_STALE_MS = 10000;
+
+/**
+ * @param {{ pid: number }} holder
+ * @param {string} logPath
+ * @param {string} lockPath
+ * @returns {Error}
+ */
+const lockBusyError = (holder, logPath, lockPath) => new Error(`Another Mailroom campaign (process ${holder.pid}) is already sending with ${logPath}. Wait for it to finish; if that process is gone, delete ${lockPath}.`);
+
+/**
+ * Removes a lock whose holder is gone, unless another process took it meanwhile.
+ * @param {string} logPath
+ * @param {string} lockPath
+ */
+function removeStaleLock(logPath, lockPath) {
+  const marker = `${lockPath}.takeover`;
+  try {
+    writeFileSync(marker, String(process.pid), { flag: 'wx' });
+  } catch (err) {
+    if (errCode(err) !== 'EEXIST') throw err;
+    const held = statSync(marker, { throwIfNoEntry: false });
+    if (!held) return; // released just now: look at the lock again
+    if (Date.now() - held.mtimeMs <= TAKEOVER_STALE_MS) {
+      throw new Error(`Another Mailroom process is taking over ${lockPath}. Try again in a moment.`, { cause: err });
+    }
+    rmSync(marker, { force: true });
+    return;
+  }
+  try {
+    const current = lockHolder(lockPath);
+    if (current && lockIsLive(current)) throw lockBusyError(current, logPath, lockPath);
+    rmSync(lockPath, { force: true });
+  } finally {
+    rmSync(marker, { force: true });
+  }
+}
+
 /**
  * Claims the right to send with this log; returns the function that gives it up.
  * @param {string} logPath
@@ -902,7 +949,7 @@ export function lockCampaign(logPath) {
       if (errCode(err) === 'ENOENT') return () => {};
       throw err;
     }
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
         linkSync(staging, lockPath);
         heldLocks.add(token);
@@ -914,10 +961,8 @@ export function lockCampaign(logPath) {
         if (errCode(err) !== 'EEXIST') throw err;
       }
       const holder = lockHolder(lockPath);
-      if (holder && lockIsLive(holder)) {
-        throw new Error(`Another Mailroom campaign (process ${holder.pid}) is already sending with ${logPath}. Wait for it to finish; if that process is gone, delete ${lockPath}.`);
-      }
-      rmSync(lockPath, { force: true });
+      if (holder && lockIsLive(holder)) throw lockBusyError(holder, logPath, lockPath);
+      removeStaleLock(logPath, lockPath);
     }
     throw new Error(`Cannot lock ${lockPath}: another process keeps taking it`);
   } finally {

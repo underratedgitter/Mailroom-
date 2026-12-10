@@ -305,6 +305,28 @@ test('a pending schedule can be cancelled or run immediately', async (t) => {
   assert.equal(log.includes('run-now'), true);
 });
 
+test('a cancelled schedule cannot be run from a stale page', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const at = new Date(Date.now() + 60_000).toISOString();
+  const cancelled = await post(base, '/api/schedule', scheduleBody({ at, campaign: 'stale-tab' }));
+  const id = cancelled.data.entry.id;
+  assert.equal((await post(base, `/api/schedule/${id}/cancel`, {})).status, 200);
+
+  // A stale page may still offer "Send now" for a campaign cancelled elsewhere.
+  assert.equal((await post(base, `/api/schedule/${id}/run`, {})).status, 409);
+  await wait(400);
+  assert.equal((await get(base, '/api/schedule')).data.entries.find((entry) => entry.id === id).status, 'cancelled');
+  assert.equal(sink.messages.length, 0);
+});
+
 test('the scheduler rejects a time in the past and a missing subject', async (t) => {
   const server = await startServer();
   t.after(server.stop);
@@ -380,6 +402,30 @@ test('a scheduled send keeps the custom CSV columns the preview showed', async (
   const done = await waitForStatus(base, created.data.entry.id, ['sent', 'failed']);
   assert.equal(done.status, 'sent');
   assert.match(String(sink.messages[0].data), /Subject: Hello Treasurer/);
+});
+
+test('a scheduled send keeps a custom column whose name starts with an underscore', async (t) => {
+  const sink = await startSmtpSink();
+  const server = await startServer({ env: FAST });
+  const csv = `${dirname(CSV)}/underscore.csv`;
+  writeFileSync(join(ROOT, csv), 'email,name,company,_ref\nrep@example.com,Rep,Acme,R-42\n');
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+
+  const body = scheduleBody({ csv, subject: 'Ref {{_ref}}', campaign: 'underscore-columns' });
+  const preview = await post(base, '/api/preview', body);
+  assert.equal(preview.data.subject, 'Ref R-42');
+
+  const created = await post(base, '/api/schedule', { ...body, at: new Date(Date.now() + 1200).toISOString() });
+  assert.equal(created.status, 201);
+  const done = await waitForStatus(base, created.data.entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'sent');
+  assert.match(String(sink.messages[0].data), /Subject: Ref R-42/);
 });
 
 test('the already-sent count only counts addresses that are in this list', async (t) => {
@@ -537,4 +583,24 @@ test('pending and missed schedules can be rescheduled and reject past times or f
   assert.equal(sink.messages.length, 1);
 
   assert.equal((await post(server.base, `/api/schedule/${pastMissed.id}/reschedule`, { at: new Date(Date.now() + 60_000).toISOString() })).status, 409);
+});
+
+test('a scheduled run the server stops part-way is recorded as failed, not sent', async (t) => {
+  let mails = 0;
+  const sink = await startSmtpSink({ mail: () => (++mails === 2 ? '550 5.4.5 Daily user sending limit exceeded' : null) });
+  const server = await startServer({ env: FAST });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const base = server.base;
+
+  await post(base, '/api/settings', {
+    host: '127.0.0.1', port: sink.port, user: 'desk@local.test', pass: 'x',
+    from: 'Desk <desk@local.test>',
+  });
+  const created = await post(base, '/api/schedule', scheduleBody({ at: new Date(Date.now() + 60_000).toISOString(), campaign: 'cut-short' }));
+  assert.equal((await post(base, `/api/schedule/${created.data.entry.id}/run`, {})).status, 202);
+
+  const done = await waitForStatus(base, created.data.entry.id, ['sent', 'failed']);
+  assert.equal(done.status, 'failed');
+  assert.match(done.error, /sending limit/);
+  assert.equal(done.result.sent, 1);
 });

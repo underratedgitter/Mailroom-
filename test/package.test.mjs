@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const ROOT = new URL('..', import.meta.url);
+
+test('the npm package ships only the generic example templates', () => {
+  const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(packed.status, 0, packed.stderr);
+  const paths = JSON.parse(packed.stdout)[0].files.map((file) => file.path);
+
+  const templates = paths.filter((path) => path.startsWith('templates/'));
+  assert.ok(templates.includes('templates/example-newsletter.html'));
+  assert.ok(templates.includes('templates/example-announcement.html'));
+  assert.deepEqual(templates.filter((path) => !/^templates\/example-/.test(path)), []);
+});
+
+test('the Docker build context keeps every non-example template out of the image', () => {
+  const rules = readFileSync(new URL('.dockerignore', ROOT), 'utf8').split('\n').map((line) => line.trim());
+  assert.ok(rules.indexOf('templates/*') !== -1, 'ignores templates/*');
+  assert.ok(rules.indexOf('!templates/example-*') > rules.indexOf('templates/*'), 're-includes the examples after the ignore');
+});

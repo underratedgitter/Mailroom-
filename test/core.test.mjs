@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync, readdirSync, existsSync, realpathSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,10 @@ import {
   defaultLogPath,
   linkWarnings,
   defaultSuppressionPath,
+  lockCampaign,
+  isTransient,
+  isFatal,
+  isHardBounce,
 } from '../src/lib/core.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
@@ -96,6 +100,20 @@ test('parseRecipientsText accepts the forms the paste box documents', () => {
       ['ops@example.com', 'Ops Desk', 'Example Co'],
     ]
   );
+});
+
+test('parseRecipientsText takes quotes off a display name and keeps the commas inside it', () => {
+  const { recipients } = parseRecipientsText('"Shah, Priya" <priya@example.com>\n\'Raj Patel\' <raj@example.com>\n"Ops" <ops@example.com>');
+  assert.deepEqual(recipients.map((r) => [r._email, r._name]), [
+    ['priya@example.com', 'Shah, Priya'],
+    ['raj@example.com', 'Raj Patel'],
+    ['ops@example.com', 'Ops'],
+  ]);
+});
+
+test('parseRecipientsText strips a matching pair of quotes only, so a quoted nickname stays whole', () => {
+  const { recipients } = parseRecipientsText('Pat "PJ" <pj@example.com>\nMary \'Mae\' <mae@example.com>');
+  assert.deepEqual(recipients.map((r) => r._name), ['Pat "PJ"', "Mary 'Mae'"]);
 });
 
 test('recipientsToCsv round-trips through parseRecipients', () => {
@@ -863,6 +881,75 @@ test('a lock left by a process that is gone does not block a campaign', async ()
   }
 });
 
+test('two processes finding the same stale lock cannot both take it', () => {
+  const dir = workDir();
+  const realKill = process.kill;
+  /** @type {(() => void) | undefined} */
+  let faster;
+  try {
+    const gone = spawnSync(process.execPath, ['-e', '0']);
+    const logPath = join(dir, 'sent.jsonl');
+    writeFileSync(`${logPath}.lock`, JSON.stringify({ pid: gone.pid, token: 'old', at: new Date().toISOString() }));
+    // While this caller decides the lock is stale, another process takes it first.
+    process.kill = (pid, signal) => {
+      process.kill = realKill;
+      faster = lockCampaign(logPath);
+      return realKill(pid, signal);
+    };
+    assert.throws(() => lockCampaign(logPath), /already sending/);
+    assert.ok(faster, 'the faster process held the lock');
+    assert.equal(JSON.parse(readFileSync(`${logPath}.lock`, 'utf8')).pid, process.pid);
+  } finally {
+    process.kill = realKill;
+    faster?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a takeover marker left by a process that died mid-takeover does not block the lock', async () => {
+  const dir = workDir();
+  try {
+    const gone = spawnSync(process.execPath, ['-e', '0']);
+    const lock = join(dir, 'sent.jsonl.lock');
+    writeFileSync(lock, JSON.stringify({ pid: gone.pid, token: 'old', at: new Date().toISOString() }));
+    const marker = `${lock}.takeover`;
+    writeFileSync(marker, String(gone.pid));
+    const old = new Date(Date.now() - 60000);
+    utimesSync(marker, old, old);
+    assert.equal((await runCampaign(campaignOptions(dir, { send: async () => ({ success: true }) }))).sent, 1);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SMTP failures are classified by their structured fields before any message text', () => {
+  const rcpt = { code: 'EENVELOPE', command: 'RCPT TO' };
+  // Retry: a connection-level code or a 4xx reply, and never a 5xx that merely echoes "421".
+  assert.equal(isTransient({ error: 'x', responseCode: 421 }), true);
+  assert.equal(isTransient({ error: 'x', code: 'ECONNRESET' }), true);
+  assert.equal(isTransient('Connection timeout'), true);
+  assert.equal(isTransient({ error: '550 rate421@example.com', responseCode: 550 }), false);
+  assert.equal(isTransient({ error: 'rate limited', code: 'EENVELOPE' }), false);
+  assert.equal(isTransient({ error: 'x', code: 'EAUTH' }), false);
+  assert.equal(isTransient('mailbox unavailable'), false);
+
+  // Halt the run: bad credentials or an account-wide limit, but not one recipient's full mailbox.
+  assert.equal(isFatal({ error: 'x', code: 'EAUTH' }), true);
+  assert.equal(isFatal({ error: '550 5.4.5 Daily user sending limit exceeded', command: 'DATA', responseCode: 550 }), true);
+  assert.equal(isFatal({ error: '552 over quota', ...rcpt }), false);
+
+  // Suppress: the recipient's server says the mailbox cannot exist (5.1.x) or is disabled (5.2.1), at RCPT only.
+  const bounce = (responseCode, response, extra = rcpt) => isHardBounce({ ...extra, responseCode, response });
+  assert.equal(bounce(550, '550 5.1.1 no such user'), true);
+  assert.equal(bounce(550, '550-5.1.1 The email account does not exist\n550 5.1.1 more'), true);
+  assert.equal(bounce(550, '550 5.2.1 mailbox disabled'), true);
+  assert.equal(bounce(550, '550 5.7.1 blocked by policy'), false);
+  assert.equal(bounce(552, '552 5.2.2 mailbox full'), false);
+  assert.equal(bounce(450, '450 4.1.1 try again later'), false);
+  assert.equal(bounce(550, '550 5.1.1 x', { command: 'DATA' }), false);
+});
+
 test('the default log and suppression paths belong to the install, not the working directory', () => {
   const here = process.cwd();
   const elsewhere = mkdtempSync(join(tmpdir(), 'mailroom-cwd-'));
@@ -886,6 +973,18 @@ test('parseCsv refuses an unclosed quote instead of swallowing the rows after it
   assert.throws(() => parseRecipients(csv), /Unclosed quote starting on line 3/);
   // A quote that closes after spanning lines is fine.
   assert.equal(parseCsv('email,note\na@b.co,"one\ntwo"\nb@b.co,x\n').length, 2);
+});
+
+test('a value that starts with an apostrophe before a formula character survives a save and reload', () => {
+  const originals = [{ _email: 'a@example.com', _name: "'=Prefixed", _company: "'+91 98765" }];
+  const { recipients } = parseRecipients(recipientsToCsv(originals));
+  assert.deepEqual(recipients.map((r) => [r._name, r._company]), [["'=Prefixed", "'+91 98765"]]);
+});
+
+test('several leading apostrophes before a formula character survive a save and reload', () => {
+  const originals = [{ _email: 'a@example.com', _name: "''=Twice", _company: "'''-5" }];
+  const { recipients } = parseRecipients(recipientsToCsv(originals));
+  assert.deepEqual(recipients.map((r) => [r._name, r._company]), [["''=Twice", "'''-5"]]);
 });
 
 test('a saved recipient list cannot carry a spreadsheet formula, and reads back unchanged', () => {
@@ -1054,4 +1153,17 @@ test('formatReportCsv neutralises spreadsheet formula cells and escapes RFC 4180
     + 'a@example.com,\'=1+1,\'+cmd|x,\'-bad,\'@now\n'
     + 'b@example.com,"Shah, ""Priya""","\'\tTab\nLine","\'\rCR",ok\n',
   );
+});
+
+test('parseCsv picks a tab delimiter from the header line, so commas in cells do not hide it', () => {
+  const rows = parseCsv('email\tname\tcompany\na@b.co\tPriya\tAcme, Inc.\n');
+  assert.deepEqual(rows, [{ email: 'a@b.co', name: 'Priya', company: 'Acme, Inc.' }]);
+  const parsed = parseRecipients('email\tname\tcompany\na@b.co\tPriya\tAcme, Inc.\n');
+  assert.deepEqual(parsed.recipients.map((r) => r._email), ['a@b.co']);
+});
+
+test('parseRecipientsText counts a line with two named addresses as invalid instead of dropping one', () => {
+  const parsed = parseRecipientsText('Priya <p@example.test>, Bob <b@example.test>\nok@example.test');
+  assert.deepEqual(parsed.recipients.map((r) => r._email), ['ok@example.test']);
+  assert.equal(parsed.invalid, 1);
 });

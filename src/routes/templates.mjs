@@ -10,6 +10,8 @@ const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|00)/i;
 const DOT_SEGMENT_RE = /(^|[\\/])\.\.([\\/]|$)/;
 
 const BUNDLED_TEMPLATES = new Set([
+  'example-newsletter.html',
+  'example-announcement.html',
   'bcci-connect.html',
   'bcci-connect-v2.html',
   'bcci-membership.html',

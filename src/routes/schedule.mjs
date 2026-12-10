@@ -34,6 +34,8 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
 // The queue lives in a JSON file next to the send log, so a restart keeps it.
 // Each entry stores its recipients at the moment it was scheduled: editing a
 // CSV later cannot change what a queued send will do.
+// Set by the CSV reader from the email, name and company columns; every other column is a merge field.
+const RECIPIENT_ALIASES = new Set(['_email', '_name', '_company']);
 const scheduleStatuses = new Set(['pending', 'sending', 'sent', 'missed', 'cancelled', 'failed']);
 /** @type {{ path: string, stamp: string | null, healthy: boolean } | null} */
 let lastQueueCheck = null;
@@ -200,7 +202,14 @@ async function fireScheduled(entry, state) {
         entry.interrupted = true;
       }
     } else {
-      entry.status = summary?.error || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
+      // The run ended early on its own (a fatal SMTP reply, or too many
+      // transport failures in a row) with recipients never attempted.
+      const haltedEarly = Boolean(summary?.stopped) && (summary?.remaining || 0) > 0;
+      entry.status = summary?.error || haltedEarly || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
+      if (haltedEarly && !summary?.error) {
+        const fatal = [...job.events].reverse().find((event) => event.type === 'fatal');
+        entry.error = fatal && 'error' in fatal ? String(fatal.error) : 'The run stopped before every recipient was attempted';
+      }
     }
     if (summary?.error) entry.error = summary.error;
   } catch (err) {
@@ -388,7 +397,7 @@ export const routes = [
           company: r._company,
           // The other CSV columns, so {{column}} in the template and subject
           // renders the same when the entry fires as it did in the preview.
-          fields: Object.fromEntries(Object.entries(r).filter(([key]) => !key.startsWith('_'))),
+          fields: Object.fromEntries(Object.entries(r).filter(([key]) => !RECIPIENT_ALIASES.has(key))),
         })),
         status: 'pending',
         error: null,
@@ -438,6 +447,9 @@ export const routes = [
 
       if (schedulerPaused) return fail(409, 'The scheduler is paused. Restart with scheduling enabled to send.');
       if (entry.status === 'sending') return fail(409, 'That campaign is sending already');
+      if (entry.status !== 'pending' && entry.status !== 'missed') {
+        return fail(409, `Cannot send a campaign that is ${entry.status}`);
+      }
       if (runningJob()) return fail(409, 'A campaign is already running');
       entry.at = new Date().toISOString();
       entry.status = 'pending';

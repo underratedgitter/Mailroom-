@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, expectStartupFailure, post, get } from './helpers/server.mjs';
@@ -17,6 +17,43 @@ function selfSignedCert() {
   ], { stdio: 'ignore' });
   return { dir, cert, key };
 }
+
+/** The container health check as Compose runs it, against a server on `port`. */
+function composeHealthStatus(port, env = {}) {
+  const compose = readFileSync(new URL('../compose.yml', import.meta.url), 'utf8');
+  const quoted = compose.match(/^\s+test: \["CMD", "node", "-e", ("(?:[^"\\]|\\.)*")\]$/m)?.[1];
+  assert.ok(quoted, 'compose.yml has a node healthcheck');
+  const script = JSON.parse(quoted);
+  // The probe must tolerate a self-signed certificate on its own.
+  const { NODE_TLS_REJECT_UNAUTHORIZED: _trusted, ...inherited } = process.env;
+  try {
+    execFileSync(process.execPath, ['-e', script], { env: { ...inherited, GUI_PORT: String(port), ...env }, stdio: 'ignore', timeout: 10000 });
+    return 0;
+  } catch (err) {
+    return err.status ?? 1;
+  }
+}
+
+test('the Compose health check passes against plain HTTP and against TLS', async (t) => {
+  const plain = await startServer();
+  t.after(plain.stop);
+  assert.equal(composeHealthStatus(plain.port), 0);
+
+  const { dir, cert, key } = selfSignedCert();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Only the test's own readiness polling trusts the throwaway certificate.
+  const previous = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  t.after(() => {
+    if (previous === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = previous;
+  });
+  const tls = await startServer({ env: { MAILROOM_TLS_CERT: cert, MAILROOM_TLS_KEY: key } });
+  t.after(tls.stop);
+  const tlsEnv = { MAILROOM_TLS_CERT: cert, MAILROOM_TLS_KEY: key };
+  assert.equal(composeHealthStatus(tls.port, tlsEnv), 0);
+  assert.notEqual(composeHealthStatus(tls.port), 0, 'a plain-HTTP probe cannot talk to a TLS server');
+});
 
 test('plain HTTP on loopback still serves the app', async (t) => {
   const server = await startServer();

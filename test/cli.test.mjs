@@ -258,3 +258,10 @@ test('CLI --send with MAILROOM_PUBLIC_URL emits signed RFC 8058 unsubscribe head
   assert.match(raw, /^List-Unsubscribe: <https:\/\/mail\.example\.org\/unsubscribe\?token=[^>]+>/m);
   assert.match(raw, /^List-Unsubscribe-Post: List-Unsubscribe=One-Click$/m);
 });
+
+test('CLI summary says the SMTP password is set without printing any of it', () => {
+  const res = runPreview([], { SMTP_HOST: 'smtp.example.test', SMTP_USER: 'a@b.co', SMTP_PASS: 'zq-secret-pass', EMAIL_FROM: 'a@b.co' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /password\s+\(set\)/);
+  assert.doesNotMatch(res.stdout, /zq/);
+});

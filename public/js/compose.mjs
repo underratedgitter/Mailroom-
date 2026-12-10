@@ -66,6 +66,16 @@ export function insertAtCursor(input, text) {
   input.setSelectionRange(start + text.length, start + text.length);
 }
 
+// Markup typed after </body> is invalid, so a caret at the end of a full
+// document inserts just before the closing tag instead.
+export function insertHtmlAtCursor(input, html) {
+  const closing = input.value.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i);
+  if (closing !== -1 && (input.selectionStart ?? input.value.length) > closing) {
+    input.setSelectionRange(closing, closing);
+  }
+  insertAtCursor(input, html);
+}
+
 function insertToken(token) {
   insertAtCursor(ui.subject, token);
   store.set('subject', ui.subject.value);

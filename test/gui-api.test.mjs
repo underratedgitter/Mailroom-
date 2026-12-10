@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -101,6 +101,45 @@ test('a CSV with an unclosed quote is reported to the user, not silently truncat
   const dry = await post(server.base, '/api/recipients', { text, format: 'csv', dryRun: true });
   assert.equal(dry.status, 400);
   assert.match(dry.data.error, /Unclosed quote starting on line 3/);
+});
+
+test('an unexpected failure returns a generic 500 and logs the detail server-side', { skip: process.getuid?.() === 0 && 'root can read any file' }, async (t) => {
+  const server = await startServer();
+  t.after(server.stop);
+  const locked = `${dirname(CSV)}/locked-${process.pid}.csv`;
+  const lockedPath = join(ROOT, locked);
+  writeFileSync(lockedPath, 'email\na@example.com\n');
+  chmodSync(lockedPath, 0o000);
+  t.after(() => rmSync(lockedPath, { force: true }));
+
+  const res = await post(server.base, '/api/preview', { csv: locked, html: TEMPLATE, subject: 'Hi' });
+  assert.equal(res.status, 500);
+  assert.deepEqual(res.data, { error: 'Internal server error' });
+  await wait(100);
+  assert.match(server.output(), /request failed:.*EACCES/);
+});
+
+test('client errors keep their message and status', async (t) => {
+  const server = await startServer();
+  t.after(server.stop);
+  const asText = (body) => fetch(`${server.base}/api/preview`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+
+  const malformed = await asText('{nope');
+  assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).error, 'Invalid JSON body');
+  const notObject = await asText('[]');
+  assert.equal(notObject.status, 400);
+  assert.equal((await notObject.json()).error, 'Invalid JSON body: expected an object');
+
+  const noSubject = await post(server.base, '/api/preview', { csv: CSV, html: TEMPLATE, subject: ' ' });
+  assert.equal(noSubject.status, 400);
+  assert.equal(noSubject.data.error, 'Subject is required');
+  const longSubject = await post(server.base, '/api/preview', { csv: CSV, html: TEMPLATE, subject: 'x'.repeat(301) });
+  assert.equal(longSubject.status, 400);
+  assert.equal(longSubject.data.error, 'Subject is too long (300 characters max)');
+  const noRecipients = await post(server.base, '/api/preview', { raw: 'not an address', html: TEMPLATE, subject: 'Hi' });
+  assert.equal(noRecipients.status, 400);
+  assert.equal(noRecipients.data.error, 'No valid email addresses in the pasted list');
 });
 
 test('POST /api/csv/delete removes saved CSVs safely and never deletes the suppression file or symlinks', async (t) => {

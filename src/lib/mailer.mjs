@@ -43,10 +43,12 @@ export function verifyUnsubscribeToken(token, secret, previousSecrets = []) {
   const [payload, sig] = parts;
   const actualBuf = Buffer.from(sig);
   const extra = Array.isArray(previousSecrets) ? previousSecrets : [previousSecrets];
-  const keys = [secret, ...extra]
-    .flatMap((entry) => String(entry ?? '').split(/[\r\n,]+/))
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  // The current secret is used whole, exactly as signing uses it; only the
+  // previous-secret list is comma or line separated.
+  const keys = [
+    String(secret ?? '').trim(),
+    ...extra.flatMap((entry) => String(entry ?? '').split(/[\r\n,]+/)).map((entry) => entry.trim()),
+  ].filter(Boolean);
   if (!keys.length) return null;
 
   const matched = keys.some((key) => {

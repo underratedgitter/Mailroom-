@@ -15,7 +15,7 @@ import {
   toast,
   ui,
 } from './api.mjs';
-import { describeTemplate, insertAtCursor, refreshPreview } from './compose.mjs';
+import { describeTemplate, insertHtmlAtCursor, refreshPreview } from './compose.mjs';
 
 const DEFAULT_TEMPLATE_HTML = `<!doctype html>
 <html>
@@ -328,7 +328,7 @@ export function initTemplateStudio() {
     const asset = state.studioAssets.find((a) => a.filename === filename);
     if (!asset) return;
     if (button.dataset.action === 'insert') {
-      insertAtCursor(ui.studioHtml, '<img src="cid:' + asset.cid + '" alt="">');
+      insertHtmlAtCursor(ui.studioHtml, '<img src="cid:' + asset.cid + '" alt="">');
       state.studioDirty = true;
       setStudioStatus('Unsaved changes');
     } else if (button.dataset.action === 'delete') {

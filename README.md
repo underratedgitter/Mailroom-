@@ -106,7 +106,9 @@ MAILROOM_PASSWORD='choose-a-strong-password' docker compose up -d --build
 ```
 
 You can also supply `MAILROOM_PASSWORD_HASH`. For remote access, put a trusted
-TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`.
+TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`
+(Compose passes it through; it defaults to `0`). Without it every visitor looks
+like the proxy, so one client's failed logins lock out everyone. Only enable it when a proxy you control always sets `X-Forwarded-For`.
 
 ## HTTPS and network exposure
 
@@ -127,7 +129,7 @@ npm start
 | `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the GUI password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
 | `MAILROOM_PASSWORD` | unset | Plaintext GUI password; still supported, hashed in memory at login time |
 | `MAILROOM_SESSION_TTL_SECONDS` | `43200` (12 h) | How long a login lasts; the cookie and the server-side session both expire then |
-| `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (login throttling) |
+| `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (per-client login throttling; the last address in the header is used) |
 | `MAILROOM_TLS_CERT` | unset | Path to a PEM certificate (chain included if needed) |
 | `MAILROOM_STATE_DIR` | package directory for data, templates and logs | Absolute path to a durable service directory, shared by the CLI and browser |
 | `MAILROOM_TLS_KEY` | unset | Path to the matching PEM private key |
@@ -234,9 +236,13 @@ Uploads create a new template; an existing name is not overwritten. You can also
 create, duplicate, delete, or edit template HTML and upload/delete inline
 images (PNG, JPG, GIF, WEBP up to 5 MB) directly in the Template studio tab. A
 folder next to a template named `<template>-assets/` (for example,
-`bcci-connect-v2-assets/`) is picked up automatically and its images attached
-inline with `cid:` (Gmail blocks `data:` URIs). Bundled templates include
-`bcci-connect-v2.html`, `bcci-connect.html`, and `bcci-membership.html`.
+`newsletter-assets/`) is picked up automatically and its images attached
+inline with `cid:` (Gmail blocks `data:` URIs). The package and the Docker image
+bundle only two generic examples, `example-newsletter.html` and
+`example-announcement.html`. Your own templates stay in your `templates/`
+folder: `package.json` `files` and `.dockerignore` leave out everything except
+`templates/example-*`, so they are never published or baked into an image. With
+Compose or `docker run`, mount your folder at `/app/templates` as shown above.
 
 **Recipients** — a saved `data/*.csv`, a CSV you upload, or addresses pasted straight in:
 
@@ -299,10 +305,9 @@ one campaign runs at a time, so a scheduled send waits for any manual run to fin
 ```bash
 npm run send -- \
   --csv data/recipients.example.csv \
-  --html templates/bcci-connect-v2.html \
-  --assets-dir templates/bcci-connect-v2-assets \
-  --subject "BCCI Connect | November" \
-  --campaign bcci-connect-nov-2026 \
+  --html templates/example-newsletter.html \
+  --subject "Monthly update | November" \
+  --campaign monthly-update-nov-2026 \
   --send
 ```
 
@@ -329,8 +334,8 @@ browser, where the queue and its history can be seen.
   server reports a quota or `5.4.5` error, and the campaign resumes where it
   stopped the next day. For lists beyond a few hundred, use a provider built for
   bulk (Postmark, SES, SendGrid, Mailgun) rather than a mailbox.
-- **Keep messages small.** Inline images travel with every message; bundled
-  templates with inlined images range from ~70 KB to ~800 KB per recipient, so
+- **Keep messages small.** Inline images travel with every message; templates
+  with inlined images can reach ~800 KB per recipient, so
   large runs add up in upload bandwidth. Cut image weight (or host them) before
   a big run.
 - **A broken link stops the run.** After 10 consecutive connection-level
@@ -565,7 +570,7 @@ src/lib/errors.mjs      typed HTTP error helpers and safe error formatting
 src/lib/mailer.mjs      SMTP rules (TLS, From, app-password cleanup), unsubscribe/Message-ID headers & token rotation
 src/routes/             modular HTTP/SSE handlers (bounces, campaigns, recipients, schedule, send, settings, suppression, templates)
 public/                 the browser UI (HTML, styles, and modular ES scripts in public/js/)
-templates/              HTML templates + their image folders
+templates/              your HTML templates + image folders; only example-* ship in the package and image
 data/                   recipient CSVs, suppressed.csv (data/recipients.example.csv tracked)
 logs/                   send log (sent.jsonl) and schedule queue (schedule.json)
 test/                   node:test suite (npm test)
@@ -588,7 +593,10 @@ Supported SMTP environment variables:
   startup is refused before the port opens.
 - The GUI password is never compared in plaintext: it is checked as a salted
   scrypt hash (`MAILROOM_PASSWORD_HASH`, or `MAILROOM_PASSWORD` hashed in memory)
-  with a constant-time comparison, and login attempts are throttled per client.
+  with a constant-time comparison, and login attempts are throttled: 8 failures a
+  minute per client address, and 60 across all addresses (during which even a
+  correct password waits). Behind a reverse proxy, set `MAILROOM_TRUST_PROXY=1`
+  so the per-client limit sees the real address instead of the proxy's.
 - The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` whenever the
   browser connected over HTTPS (Mailroom's own TLS, or a trusted proxy with
   `MAILROOM_TRUST_PROXY=1`); on loopback HTTP it omits `Secure` so local use

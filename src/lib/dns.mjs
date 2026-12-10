@@ -97,8 +97,9 @@ async function checkSpf(domain, resolveTxt) {
     return { ok: false, status: 'fail', detail: 'Multiple v=spf1 records violate RFC 7208 (merge into one)', record: spfRecords[0] };
   }
   const record = spfRecords[0];
-  if (/(?:^|\s)\+all(?:\s|$)/i.test(record)) {
-    return { ok: false, status: 'fail', detail: 'SPF uses "+all", allowing any server on the internet to spoof your domain', record };
+  // A bare "all" carries the default qualifier, which is "+".
+  if (/(?:^|\s)\+?all(?:\s|$)/i.test(record)) {
+    return { ok: false, status: 'fail', detail: 'SPF ends in "all" or "+all", allowing any server on the internet to spoof your domain', record };
   }
   const lookups = countSpfLookups(record);
   if (lookups > 10) {
@@ -137,7 +138,8 @@ async function checkDmarc(domain, resolveTxt) {
 async function checkDkim(domain, selectors, resolveTxt) {
   for (const sel of selectors) {
     const host = `${sel}._domainkey.${domain}`;
-    const txt = flattenTxt(await safeResolve(() => resolveTxt(host), []));
+    // Whitespace inside the base64 key is folding, not part of it (RFC 6376).
+    const txt = flattenTxt(await safeResolve(() => resolveTxt(host), [])).map((r) => r.replace(/\s+/g, ''));
     const active = txt.find((r) => /(?:^|;)\s*p\s*=\s*[A-Za-z0-9+/]{8,}=*(?:\s*;|\s*$)/i.test(r));
     if (active) {
       return { check: { ok: true, status: 'pass', detail: `DKIM key published at selector "${sel}"`, selector: sel, record: active } };

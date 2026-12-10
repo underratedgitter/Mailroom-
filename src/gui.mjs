@@ -216,6 +216,10 @@ const SESSION_SECONDS = Number.isFinite(configuredTtl) && configuredTtl > 0 ? Ma
 // Sessions live in memory only: restarting the server signs everyone out.
 const sessions = createSessionStore({ ttlMs: SESSION_SECONDS * 1000, maxSessions: 100 });
 const loginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 8 });
+// Caps failed logins across all addresses, so many sources cannot multiply the
+// per-address allowance. While it is exceeded, every login waits, even a correct one.
+const ALL_CLIENTS = '*';
+const globalLoginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 60 });
 
 /** @param {IncomingMessage} req @param {string} token @param {number} maxAgeSeconds */
 function sessionCookie(req, token, maxAgeSeconds) {
@@ -491,13 +495,26 @@ async function route(req, res) {
     if (!AUTH_ON) return json(res, 200, { ok: true });
 
     const ip = clientIp(req);
-    if (loginLimiter.isBlocked(ip)) return fail(res, 429, 'Too many attempts — wait a minute');
+    if (loginLimiter.isBlocked(ip) || globalLoginLimiter.isBlocked(ALL_CLIENTS)) return fail(res, 429, 'Too many attempts — wait a minute');
 
+    // Count the attempt before the slow password check: requests that arrive
+    // together would otherwise all pass the checks above.
+    const releaseClient = loginLimiter.reserve(ip);
+    const releaseAll = globalLoginLimiter.reserve(ALL_CLIENTS);
     const given = typeof body.password === 'string' ? body.password : '';
-    const ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
-      && await verifyPassword(given, await storedHash());
-    loginLimiter.note(ip, ok);
+    /** @type {boolean} */
+    let ok;
+    try {
+      ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
+        && await verifyPassword(given, await storedHash());
+    } catch (err) {
+      releaseClient();
+      releaseAll();
+      throw err;
+    }
     if (!ok) return fail(res, 401, 'Wrong password');
+    loginLimiter.note(ip, true);
+    releaseAll();
 
     // A new login replaces the session it was made from.
     sessions.delete(sessionOf(req));
@@ -536,10 +553,15 @@ function handleRequest(req, res) {
       res.end();
       return;
     }
-    const message = errMsg(err);
-    const code = errStatus(err) || (/not allowed|not found|required|invalid|no valid|no data rows|unclosed quote|expected|too long/i.test(message) ? 400 : 500);
-    if (code >= 500) console.error('[gui] request failed:', message);
-    fail(res, code, message);
+    const status = errStatus(err);
+    // Typed errors (httpError) carry a message meant for the client. Anything
+    // else is unexpected and may name paths or internals: log it, say nothing.
+    if (status) {
+      if (status >= 500) console.error('[gui] request failed:', errMsg(err));
+      return fail(res, status, errMsg(err));
+    }
+    console.error('[gui] request failed:', errMsg(err));
+    fail(res, 500, 'Internal server error');
   });
 }
 

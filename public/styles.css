@@ -269,28 +269,70 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .simple-flow #viewSettings > .split > .stack { display: none; }
 .simple-flow .simple-intro {
   display: block;
-  margin-bottom: 40px;
-  padding: clamp(24px, 4vw, 38px);
-  border-radius: 16px;
-  background: #e9ecfb;
+  margin-bottom: 24px;
+  padding: 18px clamp(18px, 3vw, 26px) 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
-.simple-intro h1 { font-size: clamp(28px, 3vw, 36px); }
-.simple-intro .lead { margin-top: 8px; color: #424d6b; }
-.simple-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-.simple-steps a {
-  padding: 8px 14px;
-  border: 1px solid #c8cfee;
-  border-radius: 8px;
-  background: #fff;
-  color: #303d8b;
+.simple-intro__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.simple-intro h1 { font-size: 22px; letter-spacing: -0.01em; }
+.simple-intro .lead { margin-top: 4px; color: var(--muted); font-size: 13.5px; }
+.wizard-count { padding-top: 4px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; padding-bottom: 2px; }
+.wizard-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
 }
-.simple-steps a:hover { background: #f5f6ff; border-color: #8794d3; text-decoration: none; }
+.wizard-step:hover { border-color: var(--line-strong); color: var(--text); }
+.wizard-step[aria-current="step"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.wizard-step__n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+}
+.wizard-step[aria-current="step"] .wizard-step__n { border-color: currentColor; }
+.wizard-step[data-done="true"] .wizard-step__n { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.wizard-step[data-done="true"][aria-current="step"] .wizard-step__n { background: transparent; color: inherit; }
+
+.wizard-bar { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.wizard-hint { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); }
+.wizard-hint.is-ok { color: var(--ok); }
+.wizard-hint.is-bad { color: var(--bad); }
+.wizard-bar__actions { display: flex; flex: none; gap: 8px; }
+
+@media (max-width: 560px) {
+  .simple-intro__head { display: block; }
+  .wizard-count { display: block; padding-top: 8px; }
+  .wizard-bar { flex-wrap: wrap; }
+  .wizard-hint { flex-basis: 100%; }
+  .wizard-bar__actions { width: 100%; }
+  .wizard-bar__actions .btn { flex: 1; }
+}
 .simple-flow > #viewSettings > .view__head,
 .simple-flow > #viewCompose > .view__head,
 .simple-flow > #viewRecipients > .view__head,
 .simple-flow > #viewSend > .view__head { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.simple-flow #viewCompose .view__actions a[href="#/recipients"],
+.simple-flow #viewRecipients .view__actions a[href="#/send"] { display: none; }
 .simple-flow .card { padding: clamp(20px, 2.5vw, 28px); box-shadow: 0 4px 18px rgba(28, 38, 66, 0.04); }
 .simple-flow .preview, .simple-flow .roster { padding: 0; }
 .simple-flow input:not([type="checkbox"]), .simple-flow select, .simple-flow textarea { background: #fcfcfe; }
@@ -528,7 +570,7 @@ button.chip:hover { background: var(--accent-soft); border-color: var(--accent);
   color: var(--muted);
 }
 .tag--sent { background: var(--ok-soft); color: var(--ok); }
-.tag--failed, .tag--sending-failed { background: var(--bad-soft); color: var(--bad); }
+.tag--failed { background: var(--bad-soft); color: var(--bad); }
 .tag--skip, .tag--uncertain { background: var(--warn-soft); color: var(--warn); }
 .tag--run { background: var(--accent-soft); color: var(--accent); }
 .tag--pending { background: var(--accent-soft); color: var(--accent); }

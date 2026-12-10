@@ -72,7 +72,7 @@ export function setTab(tab, { focus = false, quiet = false } = {}) {
   else renderRoster();
 }
 
-export function setMode(mode, { refresh = true } = {}) {
+function setMode(mode, { refresh = true } = {}) {
   const next = mode === 'paste' ? 'paste' : 'saved';
   const changed = next !== state.mode;
   state.mode = next;
@@ -182,7 +182,7 @@ function renderColumns(columns) {
     : '');
 }
 
-export function renderRoster() {
+function renderRoster() {
   const key = activeRosterKey();
   const data = state.rosters[key];
   const error = state.rosterErrors[key];

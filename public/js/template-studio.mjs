@@ -33,7 +33,7 @@ const DEFAULT_TEMPLATE_HTML = `<!doctype html>
 </html>
 `;
 
-export function setComposeTab(tab, { focus = false } = {}) {
+function setComposeTab(tab, { focus = false } = {}) {
   const next = tab === 'studio' ? 'studio' : 'message';
   state.composeTab = next;
   if (next === 'studio') ui.templateTools.open = true;
@@ -47,7 +47,7 @@ export function setComposeTab(tab, { focus = false } = {}) {
   if (next === 'studio') loadStudioTemplate();
 }
 
-export function selectedTemplate() {
+function selectedTemplate() {
   return state.templates.find((x) => x.path === ui.template.value);
 }
 
@@ -63,7 +63,7 @@ export function renderTemplateControls() {
   ui.assetBtn.disabled = !editable;
 }
 
-export function setStudioStatus(text, kind = '') {
+function setStudioStatus(text, kind = '') {
   setText(ui.studioStatus, text);
   setClass(ui.studioStatus, 'is-ok', kind === 'ok');
   setClass(ui.studioStatus, 'is-bad', kind === 'bad');

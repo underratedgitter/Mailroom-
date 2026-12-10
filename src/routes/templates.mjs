@@ -29,7 +29,7 @@ export function realRoot(path) {
 }
 
 /** @param {string} candidate @param {string[]} roots */
-export function isInside(candidate, roots) {
+function isInside(candidate, roots) {
   return roots.some((root) => candidate === root || candidate.startsWith(root + sep));
 }
 

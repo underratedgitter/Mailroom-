@@ -1,4 +1,4 @@
-import { api, go, h, hooks, reconcile, setAttr, setClass, setHidden, setText, state, toast, ui } from './api.mjs';
+import { api, h, hooks, reconcile, setAttr, setClass, setHidden, setText, state, toast, ui } from './api.mjs';
 import { refreshPreview } from './compose.mjs';
 import { setConn } from './overview.mjs';
 
@@ -175,7 +175,7 @@ async function saveSettings(event) {
     await hooks.loadState();
     await loadSettingsForm();
     await refreshPreview({ resetIndex: true });
-    if (firstRun && revision === formRevision) go('compose');
+    if (firstRun && revision === formRevision) hooks.afterMailboxSaved();
   } catch (err) {
     showSettingsError(err.message, err.field, revision);
   } finally {

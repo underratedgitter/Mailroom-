@@ -158,7 +158,7 @@ export function draftRevision(input, cfg, assets) {
 }
 
 /** @param {ResolvedInput} input @param {ServerState} state */
-export function campaignEligibility(input, state) {
+function campaignEligibility(input, state) {
   const suppressed = loadSuppressed(state.suppressionPath);
   /** @type {Map<string, SkipReason>} */
   const holds = new Map();

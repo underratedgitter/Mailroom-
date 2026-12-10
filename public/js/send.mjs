@@ -23,7 +23,7 @@ import { loadRoster } from './recipients.mjs';
 import { loadQueue } from './schedule.mjs';
 
 // ── Connection check and test send ───────────────────────────────────
-export async function verify() {
+async function verify() {
   for (const button of [ui.verifyBtn, ui.verifyBtn2]) button.disabled = true;
   setConn('wait');
   try {
@@ -125,7 +125,7 @@ function appendToLedger(li) {
   if (atBottom) list.scrollTop = list.scrollHeight;
 }
 
-export function renderRun() {
+function renderRun() {
   const { total, sent, failed, skipped, uncertain } = state.run;
   const done = sent + failed + skipped + uncertain;
   for (const bar of [ui.runProgress, ui.liveProgress]) {
@@ -168,7 +168,7 @@ export function lockControls() {
   renderRun();
 }
 
-export function unlockControls() {
+function unlockControls() {
   state.sending = false;
   state.jobId = null;
   ui.testBtn.disabled = false;

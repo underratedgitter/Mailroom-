@@ -16,10 +16,14 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto(server.base);
+  // Without SMTP settings the flow opens on the mailbox step; this test is about the editor.
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
   await page.locator('#templateUpload').setInputFiles({ name: 'editor.html', mimeType: 'text/html', buffer: Buffer.from('<p>Original</p>') });
   await page.locator('#template option:checked[value="templates/editor.html"]').waitFor({ state: 'attached' });
   await page.locator('#subject').fill('Image preview');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Recipients/ }).click();
   await page.locator('#pasteBox').fill('person@example.test');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
   await page.getByText('More template options', { exact: true }).click();
   await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
   await page.locator('#studioHtml').fill('<p>Unsaved edit</p>');
@@ -101,7 +105,7 @@ for (const engine of [firefox, webkit]) {
   });
 }
 
-test('the primary workflow opens on the template and defaults to pasted recipients', async (t) => {
+test('the send flow walks mailbox, message, recipients and send one step at a time', { timeout: 60_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-simple-browser-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const sink = await startSmtpSink();
@@ -114,16 +118,26 @@ test('the primary workflow opens on the template and defaults to pasted recipien
   t.after(() => browser.close());
   const page = await browser.newPage({ colorScheme: 'dark' });
   await page.goto(server.base);
-  for (const id of ['viewSettings', 'viewCompose', 'viewRecipients', 'viewSend']) {
-    assert.equal(await page.locator('#' + id).isVisible(), true, id + ' should be on the main page');
-  }
-  const sectionOrder = await page.locator('#viewSettings, #viewCompose, #viewRecipients, #viewSend').evaluateAll((elements) => elements.map((el) => ({ id: el.id, top: el.getBoundingClientRect().top })).sort((a, b) => a.top - b.top).map((el) => el.id));
-  assert.deepEqual(sectionOrder, ['viewSettings', 'viewCompose', 'viewRecipients', 'viewSend']);
-  await page.getByRole('navigation', { name: 'Jump to a step' }).getByRole('link', { name: 'Recipients' }).click();
-  assert.equal(await page.locator('#hRecipients').evaluate((el) => el.ownerDocument.activeElement === el), true);
+  await page.locator('#wizardCount').filter({ hasText: 'Step 2 of 4' }).waitFor();
+
+  const visible = (id) => page.locator('#' + id).isVisible();
+  assert.equal(await visible('viewCompose'), true);
+  assert.equal(await visible('viewSettings'), false);
+  assert.equal(await visible('viewRecipients'), false);
+  assert.equal(await visible('viewSend'), false);
   assert.equal(new URL(page.url()).hash, '');
-  await page.getByRole('heading', { name: 'Template', exact: true }).waitFor();
   assert.equal(await page.locator('body').evaluate((el) => el.ownerDocument.defaultView.getComputedStyle(el).backgroundColor), 'rgb(245, 246, 248)');
+
+  const steps = page.getByRole('navigation', { name: 'Send steps' });
+  await steps.getByRole('button', { name: /^Mailbox/ }).click();
+  assert.equal(await visible('viewSettings'), true);
+  assert.equal(await visible('viewCompose'), false);
+  assert.equal(await page.locator('#wizardBack').isDisabled(), true);
+  assert.equal(await page.locator('#setServerOptions').getAttribute('open'), '');
+
+  await steps.getByRole('button', { name: /^Message/ }).click();
+  assert.equal(await visible('viewCompose'), true);
+  await page.getByRole('heading', { name: 'Template', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Duplicate', exact: true }).isVisible(), false);
   assert.equal(await page.getByRole('tab', { name: 'Template studio', exact: true }).isVisible(), false);
   await page.getByText('More template options', { exact: true }).click();
@@ -132,18 +146,29 @@ test('the primary workflow opens on the template and defaults to pasted recipien
   assert.equal(await page.locator('#studioHtml').isVisible(), true);
   await page.getByText('More template options', { exact: true }).click();
   assert.equal(await page.locator('#subject').isVisible(), true);
-  assert.equal(await page.locator('#setServerOptions').getAttribute('open'), '');
+  assert.equal(await page.locator('#wizardNext').isDisabled(), true);
+
   await page.locator('#templateUpload').setInputFiles({ name: 'welcome.html', mimeType: 'text/html', buffer: Buffer.from('<p>Hello {{name}}</p>') });
   await page.locator('#template option:checked[value="templates/welcome.html"]').waitFor({ state: 'attached' });
   await page.locator('#subject').fill('Welcome');
-  await page.getByRole('link', { name: 'Next: Recipients' }).click();
+  await page.locator('#wizardNext').click();
+  assert.equal(await visible('viewRecipients'), true);
+  assert.equal(await visible('viewCompose'), false);
   assert.equal(await page.getByRole('tab', { name: 'Paste', exact: true }).getAttribute('aria-selected'), 'true');
+
   await page.getByRole('tab', { name: 'Upload', exact: true }).click();
   await page.locator('#fileInput').setInputFiles({ name: 'people.csv', mimeType: 'text/csv', buffer: Buffer.from('email,name\nada@example.test,Ada\n') });
   await page.getByRole('button', { name: 'Save and use' }).click();
   await page.locator('#rosterList').getByText('ada@example.test', { exact: true }).waitFor();
+  await page.locator('#wizardHint').filter({ hasText: '1 address ready.' }).waitFor();
+
+  await steps.getByRole('button', { name: /^Message/ }).click();
   await page.frameLocator('#preview').getByText('Hello Ada', { exact: true }).waitFor();
-  await page.getByRole('link', { name: 'Next: Send' }).click();
+  await steps.getByRole('button', { name: /^Recipients/ }).click();
+  await page.locator('#wizardNext').click();
+  assert.equal(await visible('viewSend'), true);
+  assert.equal(await page.locator('#wizardNext').isVisible(), false);
+  await page.locator('#chkRecipients').filter({ hasText: '1 message to send' }).waitFor();
   assert.equal(await page.locator('#delay').inputValue(), '4000');
   await page.getByRole('button', { name: 'Send 1 message', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Send this campaign for real?' });

@@ -16,7 +16,7 @@ import { httpError } from '../lib/errors.mjs';
  * @param {string} secret
  * @returns {boolean}
  */
-export function verifyWebhookSignature(req, rawBody, secret) {
+function verifyWebhookSignature(req, rawBody, secret) {
   const expectedSecret = String(secret || '').trim();
   if (!expectedSecret) return false;
 

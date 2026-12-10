@@ -30,7 +30,7 @@
     "node": ">=20.6"
   },
   "dependencies": {
-    "nodemailer": "^10.6.1"
+    "nodemailer": "^10.6.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

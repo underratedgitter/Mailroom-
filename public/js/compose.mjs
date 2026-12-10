@@ -40,7 +40,7 @@ export function renderTokens() {
     () => {});
 }
 
-export function renderPlaceholders(placeholders) {
+function renderPlaceholders(placeholders) {
   const labels = { builtin: 'built in', column: 'from your list', missing: 'not in your list' };
   setHidden(ui.placeholdersHint, false);
   reconcile(ui.placeholders, placeholders, (p) => p.name,
@@ -76,14 +76,14 @@ export function insertHtmlAtCursor(input, html) {
   insertAtCursor(input, html);
 }
 
-export function insertToken(token) {
+function insertToken(token) {
   insertAtCursor(ui.subject, token);
   store.set('subject', ui.subject.value);
   refreshPreview();
 }
 
 // ── Preview ──────────────────────────────────────────────────────────
-export function renderPreviewMode() {
+function renderPreviewMode() {
   const plain = state.previewMode === 'text';
   const hasData = Boolean(state.lastPreview);
   setClass(ui.previewFrame, 'is-mobile', !plain && state.previewMobile);
@@ -97,7 +97,7 @@ export function renderPreviewMode() {
   setHidden(ui.previewText, !hasData || !plain);
 }
 
-export function clearProof(title, text = '', kind = 'error') {
+function clearProof(title, text = '', kind = 'error') {
   state.previewSeq++;
   setHidden(ui.proofEmpty, false);
   setText(ui.proofEmptyTitle, title);
@@ -147,7 +147,7 @@ export async function refreshPreview({ resetIndex = false } = {}) {
   }
 }
 
-export function applyPreview(data) {
+function applyPreview(data) {
   state.index = data.index;
   state.total = data.total;
   state.lastPreview = data;

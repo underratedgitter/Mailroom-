@@ -8,11 +8,13 @@
 import {
   api,
   baseName,
+  go,
   h,
   hooks,
   initDialogs,
   plural,
   setAttr,
+  setClass,
   setHidden,
   setText,
   state,
@@ -59,6 +61,85 @@ function currentRoute() {
 
 let shownRoute = null;
 
+// ── Send flow (the default page) ─────────────────────────────────────
+// One step at a time: mailbox, message, recipients, send. The full pages
+// still exist for deep links and "More"; this only sequences them.
+const STEPS = [
+  { n: 1, id: 'settings', view: 'viewSettings', heading: 'hSettings', label: 'Mailbox', next: 'Continue to message' },
+  { n: 2, id: 'compose', view: 'viewCompose', heading: 'hCompose', label: 'Message', next: 'Continue to recipients' },
+  { n: 3, id: 'recipients', view: 'viewRecipients', heading: 'hRecipients', label: 'Recipients', next: 'Continue to send' },
+  { n: 4, id: 'send', view: 'viewSend', heading: 'hSend', label: 'Send', next: '' },
+];
+
+const stepAt = (n) => STEPS.find((step) => step.n === n) || STEPS[0];
+const stepForRoute = (id) => STEPS.find((step) => step.id === id) || null;
+
+function recipientTotal() {
+  const roster = state.rosters[state.mode];
+  return roster && Number(roster.total) > 0 ? Number(roster.total) : 0;
+}
+
+function stepReady(n) {
+  if (n === 1) return Boolean(state.setup.configured);
+  if (n === 2) return Boolean(ui.template.value && ui.subject.value.trim());
+  if (n === 3) return Boolean(state.lastPreview?.willSend > 0 || recipientTotal() > 0);
+  return stepReady(1) && stepReady(2) && stepReady(3);
+}
+
+function stepHint(n) {
+  if (n === 1) return state.setup.configured
+    ? 'Connected as ' + (state.smtp?.from || state.smtp?.user || 'your mailbox') + '.'
+    : 'Connect your mailbox to continue.';
+  if (n === 2) {
+    if (!ui.template.value) return 'Choose a template to continue.';
+    if (!ui.subject.value.trim()) return 'Add a subject line to continue.';
+    return 'Message ready.';
+  }
+  if (n === 3) {
+    const total = recipientTotal();
+    return total ? plural(total, 'address', 'addresses') + ' ready.' : 'Add at least one recipient to continue.';
+  }
+  return stepReady(4) ? 'Everything checks out. Review the details and send.' : 'Finish the steps below before sending.';
+}
+
+function renderWizard() {
+  if (shownRoute?.id !== 'simple') return;
+  const current = stepAt(state.step);
+  for (const step of STEPS) {
+    setHidden(ui[step.view], step.n !== current.n);
+    const chip = ui.wizardSteps.querySelector('[data-step="' + step.n + '"]');
+    if (!chip) continue;
+    const done = stepReady(step.n);
+    const isCurrent = step.n === current.n;
+    setAttr(chip, 'data-done', String(done));
+    if (isCurrent) setAttr(chip, 'aria-current', 'step');
+    else chip.removeAttribute('aria-current');
+    setAttr(chip, 'aria-label', step.label + (isCurrent ? ', current step' : done ? ', completed' : ''));
+    setText(chip.querySelector('.wizard-step__n'), done && !isCurrent ? '✓' : String(step.n));
+  }
+  const ready = stepReady(current.n);
+  setText(ui.wizardCount, 'Step ' + current.n + ' of ' + STEPS.length);
+  setText(ui.wizardHint, stepHint(current.n));
+  setClass(ui.wizardHint, 'is-ok', current.n < 4 && ready);
+  setClass(ui.wizardHint, 'is-bad', !ready);
+  ui.wizardBack.disabled = current.n === 1;
+  setHidden(ui.wizardNext, current.n === 4);
+  setText(ui.wizardNext, current.next);
+  ui.wizardNext.disabled = !stepReady(current.n);
+}
+
+function setStep(n, { focus = false } = {}) {
+  state.step = Math.min(STEPS.length, Math.max(1, Number(n) || 1));
+  renderWizard();
+  window.scrollTo(0, 0);
+  if (focus) ui[stepAt(state.step).heading].focus({ preventScroll: true });
+}
+
+function firstStep() {
+  for (const step of STEPS) if (step.n < 4 && !stepReady(step.n)) return step.n;
+  return 4;
+}
+
 function showRoute({ focus = false } = {}) {
   const route = currentRoute();
   const changed = route !== shownRoute;
@@ -67,8 +148,9 @@ function showRoute({ focus = false } = {}) {
   const simple = route.id === 'simple';
   ui.main.classList.toggle('simple-flow', simple);
   for (const item of ROUTES) {
-    setHidden(ui[item.view], item !== route && !(simple && ['settings', 'compose', 'recipients', 'send'].includes(item.id)));
+    setHidden(ui[item.view], simple ? item.id !== 'simple' : item !== route);
   }
+  if (simple) renderWizard();
   for (const link of ui.nav.querySelectorAll('a')) {
     if (link.dataset.route === route.id) setAttr(link, 'aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -189,10 +271,18 @@ function initNavigation() {
     if (shownRoute?.id !== 'simple') return;
     const link = event.target.closest('a[href^="#/"]');
     const target = ROUTES.find((item) => link?.getAttribute('href') === '#/' + item.id);
-    if (!target || !['settings', 'compose', 'recipients', 'send'].includes(target.id)) return;
+    const step = target ? stepForRoute(target.id) : null;
+    if (!step) return;
     event.preventDefault();
-    ui[target.view].scrollIntoView({ block: 'start' });
-    ui[target.heading].focus({ preventScroll: true });
+    setStep(step.n, { focus: true });
+  });
+  ui.wizardSteps.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-step]');
+    if (chip) setStep(Number(chip.dataset.step), { focus: true });
+  });
+  ui.wizardBack.addEventListener('click', () => setStep(state.step - 1, { focus: true }));
+  ui.wizardNext.addEventListener('click', () => {
+    if (stepReady(state.step)) setStep(state.step + 1, { focus: true });
   });
   ui.nav.addEventListener('click', (event) => {
     // Choosing the page you are on should still move focus to its heading.
@@ -207,6 +297,11 @@ function initNavigation() {
 }
 
 hooks.loadState = loadState;
+hooks.renderWizard = renderWizard;
+hooks.afterMailboxSaved = () => {
+  if (shownRoute?.id === 'simple') setStep(2, { focus: true });
+  else go('compose');
+};
 hooks.renderScheduleSummary = renderScheduleSummary;
 hooks.markRosterCurrent = markRosterCurrent;
 hooks.loadRoster = loadRoster;
@@ -257,6 +352,8 @@ async function boot() {
       loadQueue(),
       loadHealth(),
     ]);
+    state.step = firstStep();
+    renderWizard();
     await resumeActiveJob({ quiet: true });
   } catch (err) {
     setText(ui.offlineText, 'Could not reach the Mailroom server: ' + err.message);

@@ -169,7 +169,7 @@ function unpreviewedRecipients() {
 }
 
 // What the campaign being drafted still needs, shown on Overview and Send.
-export function draftChecks() {
+function draftChecks() {
   const p = state.lastPreview;
   const subject = ui.subject.value.trim();
   const template = state.templates.find((t) => t.path === ui.template.value);
@@ -247,4 +247,5 @@ export function renderDraft() {
     : '4,000 ms is 4 seconds. Check your provider’s sending limits.');
 
   hooks.renderScheduleSummary();
+  hooks.renderWizard();
 }

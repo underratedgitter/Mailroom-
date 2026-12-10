@@ -40,7 +40,7 @@ export async function loadSuppression() {
   }
 }
 
-export function renderSuppression() {
+function renderSuppression() {
   const data = state.suppressed;
   if (!data) return;
   const shown = data.entries || (data.emails || []).map((email) => ({ email, reason: '', added: '' }));

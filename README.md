@@ -208,10 +208,14 @@ rather than silently serving credentials in the clear or an open relay.
 
 ## What it does
 
-The **Send email** page brings SMTP setup, the template, recipients, and sending
-together in one place. **More** contains the separate views, **Overview** (mailbox
-status and campaign reports), **Schedule**, and **Suppression**. It uses light colors
-and works on a phone-sized screen. DNS checks cannot guarantee inbox
+The **Send email** page is a four-step flow — **Mailbox**, **Message**,
+**Recipients**, **Send** — that shows one step at a time and opens on the first
+step that still needs attention. Each step says what it needs before you can
+continue, and **Send** repeats the checks with exact counts before anything goes
+out. **More** contains the full pages for deep work: **Template**, **Recipients**,
+**Send**, **SMTP**, **Overview** (mailbox status and campaign reports),
+**Schedule**, and **Suppression**. It uses light colors and works on a
+phone-sized screen. DNS checks cannot guarantee inbox
 placement or verify that the SMTP provider signs the actual message; send a test
 and inspect its authentication results with the receiving provider.
 

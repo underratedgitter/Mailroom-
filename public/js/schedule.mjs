@@ -101,11 +101,11 @@ export async function loadQueue() {
   }
 }
 
-export function queueActive() {
+function queueActive() {
   return (state.queue || []).filter((e) => e.status === 'pending' || e.status === 'sending');
 }
 
-export function renderQueue() {
+function renderQueue() {
   const entries = state.queue || [];
   const active = queueActive();
   setText(ui.navScheduleBadge, String(active.length));

@@ -29,7 +29,7 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
-export function icon(name, className = 'icon') {
+function icon(name, className = 'icon') {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', className);
   svg.setAttribute('aria-hidden', 'true');
@@ -137,6 +137,7 @@ export const state = {
   previewMode: 'html',
   previewMobile: false,
   previewDark: false,
+  step: 1, // which step of the send flow is showing
   composeTab: 'message',
   studioPath: '',
   studioDirty: false,
@@ -164,6 +165,8 @@ export const store = {
 export const hooks = {
   loadState: async () => {},
   renderScheduleSummary: () => {},
+  renderWizard: () => {},
+  afterMailboxSaved: () => go('compose'),
   markRosterCurrent: () => {},
   loadRoster: async () => {},
   renderTemplateControls: () => {},

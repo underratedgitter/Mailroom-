@@ -31,14 +31,14 @@ const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
  * @param {unknown} fromOrDomain
  * @returns {string}
  */
-function normalizeSenderDomain(fromOrDomain) {
+export function normalizeSenderDomain(fromOrDomain) {
   const raw = String(fromOrDomain ?? '').trim();
   const domain = raw.includes('@') ? addressDomain(raw) : raw.toLowerCase();
   return DOMAIN_RE.test(domain) ? domain : '';
 }
 
 /** @param {string | undefined} selector */
-function validDkimSelector(selector) {
+export function validDkimSelector(selector) {
   return !selector || SELECTOR_RE.test(selector.trim());
 }
 
@@ -47,7 +47,7 @@ function validDkimSelector(selector) {
  * @param {string} record
  * @returns {number}
  */
-function countSpfLookups(record) {
+export function countSpfLookups(record) {
   const tokens = record.trim().split(/\s+/).slice(1);
   let count = 0;
   for (const token of tokens) {

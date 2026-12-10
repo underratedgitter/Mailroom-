@@ -492,7 +492,7 @@ function staysInside(root, path) {
  * @param {string | null | undefined} dir
  * @returns {string[]}
  */
-function assetFiles(dir) {
+export function assetFiles(dir) {
   if (!dir || !existsSync(dir)) return [];
   let stamp;
   try {
@@ -560,7 +560,7 @@ const DEFAULT_LOG_KEEP = 5;
  * @param {Record<string, string | undefined>} [env]
  * @returns {{ maxBytes: number, keep: number }}
  */
-function logLimits(env = process.env) {
+export function logLimits(env = process.env) {
   /**
    * @param {string | undefined} text
    * @param {number} fallback
@@ -936,7 +936,7 @@ function removeStaleLock(logPath, lockPath) {
  * @param {string} logPath
  * @returns {() => void}
  */
-function lockCampaign(logPath) {
+export function lockCampaign(logPath) {
   const lockPath = `${logPath}.lock`;
   const token = randomUUID();
   // Linking a finished file makes the lock appear whole or not at all.
@@ -1007,7 +1007,7 @@ export const defaultLogPath = (env = process.env) => resolve(env.SEND_LOG || joi
 export const defaultSuppressionPath = (env = process.env) => resolve(env.SUPPRESSION_FILE || join(workspaceRoot(env), 'data', 'suppressed.csv'));
 
 /** @param {Record<string, string | undefined>} [env] */
-const defaultUnsubscribeSecretPath = (env = process.env) =>
+export const defaultUnsubscribeSecretPath = (env = process.env) =>
   resolve(env.UNSUBSCRIBE_SECRET_FILE || join(dirname(defaultLogPath(env)), '.unsubscribe-secret'));
 
 /**
@@ -1467,7 +1467,7 @@ const TRANSIENT_CODES = /^(ECONN\w*|ETIMEDOUT|EAI_AGAIN|ESOCKET|EPIPE)$/;
  * @param {FailureLike | string} failure
  * @returns {boolean}
  */
-function isTransient(failure) {
+export function isTransient(failure) {
   /** @type {FailureLike} */
   const { error, code, responseCode } = typeof failure === 'object' && failure ? failure : { error: failure };
   if (responseCode !== undefined && Number.isInteger(responseCode)) return responseCode >= 400 && responseCode < 500;
@@ -1488,7 +1488,7 @@ const isRecipientStage = ({ code, command }) => command === 'RCPT TO' || (code =
  * @param {FailureLike} failure
  * @returns {boolean}
  */
-function isHardBounce({ code, command, response, responseCode }) {
+export function isHardBounce({ code, command, response, responseCode }) {
   return isRecipientStage({ code, command })
     && responseCode !== undefined && Number.isInteger(responseCode) && responseCode >= 500
     && /^5\d\d[ -]\s*(?:5\.1\.\d+|5\.2\.1)\b/.test(String(response ?? ''));
@@ -1505,7 +1505,7 @@ const failureDetails = ({ error, responseCode }) => ({ error, ...(Number.isInteg
  * @param {FailureLike | string} failure
  * @returns {boolean}
  */
-function isFatal(failure) {
+export function isFatal(failure) {
   /** @type {FailureLike} */
   const { error, code, command } = typeof failure === 'object' && failure ? failure : { error: failure };
   if (code === 'EAUTH') return true;

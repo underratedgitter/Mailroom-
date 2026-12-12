@@ -12,6 +12,13 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeVersionProblem, portProblem } from '../src/lib/preflight.mjs';
+
+const oldNode = nodeVersionProblem();
+if (oldNode) {
+  console.error(`\n  ${oldNode}\n`);
+  process.exit(1);
+}
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
@@ -66,6 +73,8 @@ for (let i = 0; i < args.length; i++) {
 // Set before importing: the server reads these at module load.
 const { checkServerSetup, startServer, tlsEnabled } = await import('../src/gui.mjs');
 const { resolveConfigPath } = await import('../src/lib/config.mjs');
+const { resolveSmtpConfig } = await import('../src/lib/core.mjs');
+const { missingSmtpFields } = await import('../src/lib/mailer.mjs');
 const { errMsg } = await import('../src/lib/errors.mjs');
 
 if (opts.doctor) {
@@ -75,6 +84,10 @@ if (opts.doctor) {
     console.log(`Config: ${resolveConfigPath()}`);
     console.log(`State: ${stateRoot}`);
     console.log(smtpConfigured ? 'SMTP settings are present.' : 'SMTP setup is pending. Open Settings to connect a mailbox.');
+    const port = Number(process.env.GUI_PORT || 4173);
+    const busy = await portProblem(port, process.env.GUI_HOST || '127.0.0.1');
+    console.log(busy ?? `Port ${port} is free.`);
+    console.log('Next: run mailroom to start the server.');
   } catch (err) {
     console.error(errMsg(err));
     process.exitCode = 1;
@@ -101,6 +114,13 @@ console.log(`\n  Mailroom ${version}`);
 console.log(`  ─────────────`);
 console.log(`  url       ${url}`);
 console.log(`  config    ${resolveConfigPath()}`);
+const smtp = resolveSmtpConfig();
+console.log(smtp.configured
+  ? `  smtp      ${smtp.host}:${smtp.port} (configured)`
+  : `  smtp      not set up yet (missing ${missingSmtpFields(smtp).join(', ')})`);
+console.log(smtp.configured
+  ? '\n  Next: open the URL above, then pick a template and recipients.'
+  : '\n  Next: open the URL above and connect your mailbox in Settings.');
 console.log(`\n  Ctrl+C to stop.\n`);
 
 if (opts.open) openBrowser(url);

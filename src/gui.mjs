@@ -123,6 +123,7 @@ function assertBindingIsSafe(host) {
       `Refusing to serve Mailroom on ${host} without a password.`,
       'Anyone who can reach this port could send mail with your SMTP account.',
       'Set MAILROOM_PASSWORD_HASH (or MAILROOM_PASSWORD) to a long passphrase before binding beyond loopback.',
+      'Create a hash with: node src/lib/auth.mjs',
     ].join('\n  '));
   }
 }

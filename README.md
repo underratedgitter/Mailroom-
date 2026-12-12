@@ -17,7 +17,9 @@ between you and your recipients.
 
 ## Requirements
 
-Mailroom **2.1.0** requires Node.js 20.6 or later, or Docker.
+Mailroom **2.1.0** requires Node.js 20.6 or later (`node -v` to check; the
+launcher stops with an explanation on an older one), or Docker. You also need
+SMTP details for a mailbox you own, such as a Gmail app password.
 
 ## Quick start
 
@@ -28,8 +30,12 @@ npm ci
 npx mailroom
 ```
 
-It prints `http://127.0.0.1:4173` and opens it. On first run Mailroom asks for
-your SMTP details, tests the connection, and saves them — no file editing.
+It prints `http://127.0.0.1:4173/`, whether SMTP is set up yet, and the next
+step, then opens the page. On first run Mailroom asks for your SMTP details,
+tests the connection, and saves them — no file editing. Then pick a template,
+add recipients, send yourself a test, and send. To check the setup without
+starting the server (storage, config, and whether the port is free), run
+`npx mailroom --doctor`. If the port is taken, use `--port 4300`.
 
 Global install:
 

@@ -195,3 +195,31 @@ test('the send flow walks mailbox, message, recipients and send one step at a ti
   assert.equal(sink.messages.length, 1);
   assert.deepEqual(sink.messages[0].to, ['<ada@example.test>']);
 });
+
+test('a segment combines saved lists and narrows them by tag', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-segment-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'data'));
+  await writeFile(join(dir, 'data', 'customers.csv'), 'email,name,tags\nann@example.test,Ann,vip\nbob@example.test,Bob,\ncy@example.test,Cy,press\n');
+  await writeFile(join(dir, 'data', 'event.csv'), 'email,name,tags\ncy@example.test,Cy,vip\ndee@example.test,Dee,vip;press\neve@example.test,Eve,\n');
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(server.base + '/#/recipients');
+
+  await page.getByRole('tab', { name: 'Saved list', exact: true }).click();
+  await page.locator('#csv').selectOption('data/customers.csv');
+  await page.locator('#rosterList').getByText('bob@example.test', { exact: true }).waitFor();
+  await page.locator('#segmentSummary').click();
+  await page.locator('#segmentLists').getByLabel('event.csv').check();
+  await page.locator('#rosterList').getByText('eve@example.test', { exact: true }).waitFor();
+  await page.locator('#segmentTags').getByLabel('vip').check();
+  await page.locator('#rosterList').getByText('dee@example.test', { exact: true }).waitFor();
+  await page.locator('#rosterList').getByText('eve@example.test', { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#rosterList').getByText('bob@example.test', { exact: true }).count(), 0);
+  assert.equal(await page.locator('#rosterSource').textContent(), 'customers.csv, event.csv');
+  assert.equal(await page.locator('#segmentSummary').textContent(), 'Segment: +1 more list, tagged vip');
+});

@@ -233,7 +233,8 @@ export function renderDraft() {
   setText(ui.sumSubject, p ? p.subject : (ui.subject.value.trim() || '—'));
   setText(ui.sumCampaign, ui.campaign.value.trim() || 'No campaign name');
   setText(ui.recipientSummary, p
-    ? 'Sending to ' + plural(p.willSend, 'recipient') + (p.source === 'pasted' ? ' from your pasted list.' : ' from ' + baseName(p.source) + '.')
+    ? 'Sending to ' + plural(p.willSend, 'recipient') + (p.source === 'pasted' ? ' from your pasted list.'
+      : ' from ' + p.lists.map(baseName).join(', ') + (p.tags.length ? ', tagged ' + p.tags.join(' or ') : '') + '.')
     : 'No recipients chosen yet.');
 
   const ready = checks.mailbox.ok && checks.compose.ok && checks.recipients.ok;

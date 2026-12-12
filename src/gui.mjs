@@ -15,6 +15,7 @@
  * restricted to `data/` and `templates/`.
  */
 
+import './lib/require-node.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import { createLoginLimiter, createSessionStore, hashPassword, parseCookies, parsePasswordHash, verifyPassword } from './lib/auth.mjs';

@@ -12,13 +12,8 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nodeVersionProblem, portProblem } from '../src/lib/preflight.mjs';
-
-const oldNode = nodeVersionProblem();
-if (oldNode) {
-  console.error(`\n  ${oldNode}\n`);
-  process.exit(1);
-}
+import '../src/lib/require-node.mjs';
+import { portProblem } from '../src/lib/preflight.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');

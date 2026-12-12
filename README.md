@@ -111,7 +111,10 @@ Docker Compose publishes HTTP on `127.0.0.1` and checks `GET /api/ready`:
 MAILROOM_PASSWORD='choose-a-strong-password' docker compose up -d --build
 ```
 
-You can also supply `MAILROOM_PASSWORD_HASH`. For remote access, put a trusted
+You can also supply `MAILROOM_PASSWORD_HASH`. Without either, Compose stops
+immediately and says so, instead of starting a container that keeps restarting.
+Every `docker compose` command needs one of them set (a host `.env` file
+works), including `down` and `logs`. For remote access, put a trusted
 TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`
 (Compose passes it through; it defaults to `0`). Without it every visitor looks
 like the proxy, so one client's failed logins lock out everyone. Only enable it when a proxy you control always sets `X-Forwarded-For`.

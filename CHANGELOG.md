@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
+- `mailroom --doctor` reports whether the port is free and names the next step.
+- The refusal to bind beyond loopback without a password shows how to create a hash.
+
 ## 2.1.0 (2026-11-29)
 
 - Immediate campaigns require a fresh one-use review of the draft, sender and eligible recipients.

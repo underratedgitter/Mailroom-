@@ -151,6 +151,11 @@ function setRunState(kind, text) {
   setText(ui.runState, text);
 }
 
+function resetRun() {
+  clearLedger();
+  state.run = { total: 0, sent: 0, failed: 0, skipped: 0, uncertain: 0, label: '', campaign: '' };
+}
+
 export function lockControls() {
   state.sending = true;
   ui.sendBtn.disabled = true;
@@ -160,8 +165,7 @@ export function lockControls() {
   setHidden(ui.cancelBtn, false);
   ui.cancelBtn.disabled = false;
   ui.cancelBtn.textContent = 'Stop after this one';
-  clearLedger();
-  state.run = { total: 0, sent: 0, failed: 0, skipped: 0, uncertain: 0, label: '', campaign: '' };
+  resetRun();
   setRunState('run', 'Sending');
   setHidden(ui.liveBar, false);
   setHidden(ui.navSendBadge, false);
@@ -253,7 +257,7 @@ export async function resumeActiveJob({ quiet = false } = {}) {
   if (state.sending) return;
   try {
     const active = await api('/api/jobs/active');
-    if (!active?.jobId) return;
+    if (!active?.jobId || state.sending) return;
     lockControls();
     listen(active.jobId);
     if (!quiet) toast('Showing a campaign that is still sending' + (active.total ? ' (' + plural(active.total, 'recipient') + ')' : '') + '.', 'ok');
@@ -271,6 +275,8 @@ export function listen(jobId, attempt = 0) {
   stream.onmessage = (event) => {
     let data;
     try { data = JSON.parse(event.data); } catch { return; }
+    // The server replays the full ledger from start on each new connection.
+    if (data.type === 'start') resetRun();
     const run = state.run;
 
     if (data.type === 'start') {

@@ -128,35 +128,43 @@ export function parseCookies(header) {
 }
 
 /**
- * Bounded in-memory session token store with TTL expiration.
+ * Bounded in-memory session token store with TTL expiration. Each session
+ * belongs to one account, so signing an account out everywhere is possible.
  * @param {{ ttlMs: number, maxSessions: number }} opts
  */
 export function createSessionStore({ ttlMs, maxSessions }) {
-  /** @type {Map<string, number>} */
+  /** @type {Map<string, { expiry: number, owner: string }>} */
   const sessions = new Map();
   return {
-    create() {
+    create(/** @type {string} */ owner = '') {
       const now = Date.now();
-      for (const [token, expiry] of sessions) if (expiry < now) sessions.delete(token);
+      for (const [token, session] of sessions) if (session.expiry < now) sessions.delete(token);
       while (sessions.size >= maxSessions) {
         const oldest = sessions.keys().next().value;
         if (oldest !== undefined) sessions.delete(oldest);
       }
       const token = randomBytes(32).toString('hex');
-      sessions.set(token, now + ttlMs);
+      sessions.set(token, { expiry: now + ttlMs, owner });
       return token;
     },
-    has(/** @type {string} */ token) {
-      const expiry = sessions.get(token);
-      if (!expiry) return false;
-      if (expiry < Date.now()) {
+    /** The account a live session belongs to, or null. */
+    owner(/** @type {string} */ token) {
+      const session = sessions.get(token);
+      if (!session) return null;
+      if (session.expiry < Date.now()) {
         sessions.delete(token);
-        return false;
+        return null;
       }
-      return true;
+      return session.owner;
+    },
+    has(/** @type {string} */ token) {
+      return this.owner(token) !== null;
     },
     delete(/** @type {string} */ token) {
       sessions.delete(token);
+    },
+    deleteOwnedBy(/** @type {string} */ owner) {
+      for (const [token, session] of sessions) if (session.owner === owner) sessions.delete(token);
     },
   };
 }

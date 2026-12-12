@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   attachmentsFor,
   columnRoles,
@@ -182,6 +183,7 @@ export function campaignEligibility(input, state) {
   };
 }
 
+const EXAMPLE_CSV = fileURLToPath(new URL('../../data/recipients.example.csv', import.meta.url));
 const REVIEW_LIMIT = 32;
 const REVIEW_TTL_MS = 10 * 60 * 1000;
 /** @type {Map<string, CampaignReview>} */
@@ -424,6 +426,23 @@ export const routes = [
         recipients: parsed.recipients.length,
         duplicates: parsed.duplicates,
         invalid: parsed.invalid,
+      });
+    },
+  },
+  {
+    method: 'POST',
+    path: '/api/csv/example',
+    // First-run sample: a synthetic two-address list so a new user can try
+    // Mailroom before importing real recipients.
+    handler: ({ json, fail, state }) => {
+      if (!existsSync(EXAMPLE_CSV)) return fail(404, 'This installation does not include the example list');
+      const text = readFileSync(EXAMPLE_CSV, 'utf8');
+      const target = nextCsvPath('recipients.example', state);
+      writeFileSync(target, text, 'utf8');
+      return json(201, {
+        path: rel(target, state),
+        name: basename(target),
+        recipients: parseRecipients(text).recipients.length,
       });
     },
   },

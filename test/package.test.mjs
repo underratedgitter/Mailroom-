@@ -16,6 +16,17 @@ test('the npm package ships only the generic example templates', () => {
   assert.deepEqual(templates.filter((path) => !/^templates\/example-/.test(path)), []);
 });
 
+test('the npm package and Docker image ship the example recipient list, and no other list', () => {
+  const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(packed.status, 0, packed.stderr);
+  const paths = JSON.parse(packed.stdout)[0].files.map((file) => file.path);
+  assert.deepEqual(paths.filter((path) => path.startsWith('data/')), ['data/recipients.example.csv']);
+
+  const rules = readFileSync(new URL('.dockerignore', ROOT), 'utf8').split('\n').map((line) => line.trim());
+  assert.ok(rules.indexOf('!data/recipients.example.csv') > rules.indexOf('data/*.csv'), 're-includes the example after the ignore');
+  assert.match(readFileSync(new URL('Dockerfile', ROOT), 'utf8'), /^COPY .*data\/recipients\.example\.csv /m);
+});
+
 test('the Docker build context keeps every non-example template out of the image', () => {
   const rules = readFileSync(new URL('.dockerignore', ROOT), 'utf8').split('\n').map((line) => line.trim());
   assert.ok(rules.indexOf('templates/*') !== -1, 'ignores templates/*');

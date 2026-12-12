@@ -12,6 +12,7 @@
     "src",
     "public",
     "templates/example-*",
+    "data/recipients.example.csv",
     "README.md",
     "CHANGELOG.md",
     "SECURITY.md"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A visual editor in Compose builds emails from heading, text, image, button, divider and column blocks and saves email-safe, table-based HTML with no tracking. The raw HTML Template studio is unchanged.
+
+## Unreleased
+
 - The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
 - `npm start` and `node src/gui.mjs` give the same clear message on Node.js older than 20.6.
 - `docker compose up` stops with a clear message when no password is set, instead of restarting in a loop.

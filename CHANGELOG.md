@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.
 - The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
 - `npm start` and `node src/gui.mjs` give the same clear message on Node.js older than 20.6.
 - `docker compose up` stops with a clear message when no password is set, instead of restarting in a loop.

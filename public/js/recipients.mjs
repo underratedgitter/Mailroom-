@@ -260,6 +260,8 @@ function renderRoster() {
     setText(ui.rosterEmptyTitle, error ? 'Could not read this list' : titles[key]);
     setText(ui.rosterEmptyText, error || texts[key]);
   }
+  // First run: nothing saved yet and nothing to show, so offer the sample list.
+  setHidden(ui.exampleCsvBtn, !empty || Boolean(error) || state.csvs.length > 0);
 
   renderColumns(data ? data.columns || [] : []);
   markRosterCurrent();
@@ -293,11 +295,11 @@ export function markRosterCurrent() {
 }
 
 // Saving a pasted or uploaded list makes it a saved list and selects it.
-async function saveList({ text, name, format, button, label }) {
+async function saveList({ text, name, format, button, label, endpoint = '/api/recipients' }) {
   button.disabled = true;
   button.textContent = 'Saving…';
   try {
-    const data = await api('/api/recipients', { text, name, format });
+    const data = await api(endpoint, { text, name, format });
     await hooks.loadState();
     if (state.csvs.some((c) => c.path === data.path)) {
       ui.csv.value = data.path;
@@ -468,6 +470,10 @@ export function initRecipients() {
     reloadActiveRoster();
   });
   ui.saveCsvBtn.addEventListener('click', savePastedList);
+  ui.exampleCsvBtn.addEventListener('click', async () => {
+    const added = await saveList({ endpoint: '/api/csv/example', button: ui.exampleCsvBtn, label: 'Try the two-address example list' });
+    if (added) setTab('saved');
+  });
   ui.deleteCsvBtn.addEventListener('click', deleteCsv);
   ui.limit.addEventListener('input', debounce(() => {
     refreshPreview({ resetIndex: true });

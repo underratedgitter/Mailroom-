@@ -105,6 +105,23 @@ for (const engine of [firefox, webkit]) {
   });
 }
 
+test('a first-run Recipients page offers the example list', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-example-list-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base + '/#/recipients');
+
+  const example = page.getByRole('button', { name: 'Try the two-address example list' });
+  await example.click();
+  await page.locator('#rosterList').getByText('priya@example.com', { exact: true }).waitFor();
+  assert.equal(await page.locator('#rosterSource').textContent(), 'recipients.example.csv');
+  assert.equal(await example.isVisible(), false);
+});
+
 test('the send flow walks mailbox, message, recipients and send one step at a time', { timeout: 60_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-simple-browser-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

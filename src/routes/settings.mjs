@@ -174,7 +174,7 @@ export const routes = [
   {
     method: 'GET',
     path: '/api/state',
-    handler: ({ json, state }) => {
+    handler: ({ json, state, user }) => {
       const entries = readLog(state.logPath);
       const cfg = resolveSmtpConfig();
       return json(200, {
@@ -184,6 +184,7 @@ export const routes = [
           configured: cfg.configured,
           configPath: rel(state.configFilePath, state),
           authRequired: state.authOn,
+          user,
         },
         csvs: listCsvs(state),
         templates: listTemplates(state),
@@ -214,6 +215,7 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/settings/test',
+    admin: true,
     handler: async ({ readJson, json }) => {
       const body = await readJson();
       const cfg = smtpConfigFrom(body);
@@ -244,6 +246,7 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/settings',
+    admin: true,
     handler: async ({ readJson, json, state }) => {
       const body = await readJson();
       const cfg = smtpConfigFrom(body);

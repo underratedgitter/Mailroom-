@@ -1,4 +1,4 @@
-import { badRequest, httpError } from '../lib/errors.mjs';
+import { badRequest, forbidden, httpError } from '../lib/errors.mjs';
 import { routes as bounceRoutes } from './bounces.mjs';
 import { routes as campaignRoutes } from './campaigns.mjs';
 import { routes as recipientRoutes } from './recipients.mjs';
@@ -7,9 +7,11 @@ import { routes as sendRoutes } from './send.mjs';
 import { routes as settingsRoutes } from './settings.mjs';
 import { routes as suppressionRoutes } from './suppression.mjs';
 import { routes as templateRoutes } from './templates.mjs';
+import { routes as userRoutes } from './users.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
+/** @typedef {{ username: string, role: import('../lib/users.mjs').Role }} SessionUser */
 /**
  * @typedef {{
  *   root: string,
@@ -22,6 +24,9 @@ import { routes as templateRoutes } from './templates.mjs';
  *   tickMs: number,
  *   appVersion: string,
  *   authOn: boolean,
+ *   users: import('../lib/users.mjs').UserStore,
+ *   auditPath: string,
+ *   endSessions: (username: string) => void,
  *   configFilePath: string,
  *   isShuttingDown: () => boolean,
  * }} ServerState
@@ -38,6 +43,7 @@ import { routes as templateRoutes } from './templates.mjs';
  *   fail: (code: number, message: string) => void,
  *   state: ServerState,
  *   authenticated: boolean,
+ *   user: SessionUser | null,
  * }} RouteContext
  */
 /**
@@ -45,6 +51,7 @@ import { routes as templateRoutes } from './templates.mjs';
  *   method: string,
  *   path?: string,
  *   pattern?: RegExp,
+ *   admin?: boolean,
  *   handler: (ctx: RouteContext) => Promise<unknown> | unknown,
  * }} RouteDef
  */
@@ -132,6 +139,7 @@ export const apiRoutes = [
   ...bounceRoutes,
   ...campaignRoutes,
   ...scheduleRoutes,
+  ...userRoutes,
 ];
 
 /**
@@ -140,10 +148,11 @@ export const apiRoutes = [
  * @param {ServerResponse} res
  * @param {URL} url
  * @param {ServerState} state
- * @param {boolean} authenticated Verified same-origin admin session
+ * @param {boolean} authenticated Verified same-origin session
+ * @param {SessionUser | null} [user] The signed-in account; null when accounts are off
  * @returns {Promise<boolean>}
  */
-export async function dispatchApi(req, res, url, state, authenticated) {
+export async function dispatchApi(req, res, url, state, authenticated, user = null) {
   const pathname = url.pathname;
   for (const def of apiRoutes) {
     if (req.method !== def.method) continue;
@@ -157,6 +166,7 @@ export async function dispatchApi(req, res, url, state, authenticated) {
     } else {
       continue;
     }
+    if (def.admin && state.authOn && user?.role !== 'admin') throw forbidden('Only an administrator can do that');
     await def.handler({
       req,
       res,
@@ -168,6 +178,7 @@ export async function dispatchApi(req, res, url, state, authenticated) {
       fail: (code, message) => fail(res, code, message),
       state,
       authenticated,
+      user,
     });
     return true;
   }

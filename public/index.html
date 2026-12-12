@@ -844,6 +844,66 @@
             <div class="actions" id="accessActions" hidden>
               <button class="btn" id="signOutBtn2" type="button"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-logout"></use></svg>Sign out</button>
             </div>
+            <form class="form" id="passwordForm" hidden>
+              <div class="field field--short">
+                <label for="pwCurrent">Current password</label>
+                <input id="pwCurrent" type="password" autocomplete="current-password" required>
+              </div>
+              <div class="field field--short">
+                <label for="pwNew">New password</label>
+                <input id="pwNew" type="password" autocomplete="new-password" minlength="10" required>
+                <p class="hint">At least 10 characters. You are signed out everywhere afterwards.</p>
+              </div>
+              <p class="status" id="pwStatus" role="status"></p>
+              <div class="actions">
+                <button class="btn" id="pwBtn" type="submit">Change password</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card form" aria-labelledby="hTeam" id="teamCard" hidden>
+            <h2 class="card__title" id="hTeam">Team</h2>
+            <p class="lead lead--sm">Administrators manage settings and accounts. Editors can prepare and send campaigns.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th scope="col">Account</th><th scope="col">Role</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody id="teamBody"></tbody>
+              </table>
+            </div>
+            <form class="form" id="teamForm">
+              <div class="field field--short">
+                <label for="teamName">Username</label>
+                <input id="teamName" type="text" spellcheck="false" autocomplete="off" maxlength="32" required>
+              </div>
+              <div class="field field--short">
+                <label for="teamPass">Password</label>
+                <input id="teamPass" type="password" autocomplete="new-password" minlength="10">
+                <p class="hint" id="teamPassHint">At least 10 characters.</p>
+              </div>
+              <div class="field field--short">
+                <label for="teamRole">Role</label>
+                <select id="teamRole"><option value="editor">Editor</option><option value="admin">Administrator</option></select>
+              </div>
+              <p class="status" id="teamStatus" role="status"></p>
+              <div class="actions">
+                <button class="btn btn--primary" id="teamSaveBtn" type="submit">Add account</button>
+                <button class="btn" id="teamCancelBtn" type="button" hidden>Cancel</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card card--table" aria-labelledby="hAudit" id="auditCard" hidden>
+            <div class="card__head">
+              <h2 class="card__title" id="hAudit">Activity log</h2>
+              <button class="btn btn--sm" id="auditRefreshBtn" type="button">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
+                <tbody id="auditBody"></tbody>
+              </table>
+            </div>
+            <p class="hint" id="auditEmpty" hidden>Nothing recorded yet.</p>
           </section>
 
           <section class="card form" aria-labelledby="hDns">

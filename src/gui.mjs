@@ -19,6 +19,8 @@ import './lib/require-node.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import { createLoginLimiter, createSessionStore, hashPassword, parseCookies, parsePasswordHash, verifyPassword } from './lib/auth.mjs';
+import { defaultAuditPath } from './lib/audit.mjs';
+import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, normalizeUsername } from './lib/users.mjs';
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
 import { errMsg, errCode, errStatus } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
@@ -176,26 +178,38 @@ const hasWebhookCredentials = (req, pathname) => {
   return Boolean(req.headers.authorization || req.headers['x-mailroom-signature'] || req.headers['x-hub-signature-256']);
 };
 
-// ── Optional password gate ───────────────────────────────────────────
+// ── Accounts and the password gate ───────────────────────────────────
 // Loopback-only installs need none. A Docker or LAN install must set a
 // password or anyone on the network can send with these credentials.
-// MAILROOM_PASSWORD_HASH (see src/lib/auth.mjs) keeps only a salted scrypt
-// hash on disk; a plaintext MAILROOM_PASSWORD still works so existing configs
-// keep running, and is hashed in memory with a fresh salt before any comparison.
+// Accounts (admin or editor) live in users.json next to the send log. The
+// first start with MAILROOM_PASSWORD_HASH (see src/lib/auth.mjs) or a
+// plaintext MAILROOM_PASSWORD turns that password into the first admin
+// account ("admin"); once any account exists the variable is no longer used.
 const PASSWORD = String(process.env.MAILROOM_PASSWORD || '');
 const PASSWORD_HASH = String(process.env.MAILROOM_PASSWORD_HASH || '').trim();
-const AUTH_ON = PASSWORD_HASH.length > 0 || PASSWORD.length > 0;
-const MAX_PASSWORD_LENGTH = 1024;
+const USERS_PATH = defaultUsersPath();
+const AUDIT_PATH = defaultAuditPath();
 
+// A damaged user file refuses to start, like a damaged hash: guessing could
+// open the app or lock everyone out. The configured hash only matters while it
+// still has to seed the first account.
+const users = createUserStore(USERS_PATH);
 /** @type {unknown} */
-let hashError = null;
-if (PASSWORD_HASH) {
-  try { parsePasswordHash(PASSWORD_HASH); } catch (err) { hashError = err; }
+let hashError = users.problem ? new Error(users.problem) : null;
+if (PASSWORD_HASH && users.size() === 0) {
+  try { parsePasswordHash(PASSWORD_HASH); } catch (err) { hashError ??= err; }
+}
+const AUTH_ON = PASSWORD_HASH.length > 0 || PASSWORD.length > 0 || users.size() > 0;
+
+/** Turns the configured password into the first admin when no account exists yet. */
+async function seedFirstAdmin() {
+  if (users.size() > 0 || !(PASSWORD_HASH || PASSWORD)) return;
+  await users.add({ username: FIRST_ADMIN, role: 'admin', hash: PASSWORD_HASH || await hashPassword(PASSWORD) });
 }
 
+// Checked for names that do not exist, so a wrong name costs the same time as a wrong password.
 /** @type {Promise<string> | null} */
-let memoryHash = null;
-const storedHash = () => PASSWORD_HASH || (memoryHash ??= hashPassword(PASSWORD));
+let unknownUserHash = null;
 
 // Behind a reverse proxy that terminates TLS, the proxy's X-Forwarded-* headers
 // say how the browser really connected. They are honoured only when asked for:
@@ -359,6 +373,9 @@ const serverState = {
   tickMs: TICK_MS,
   appVersion: APP_VERSION,
   authOn: AUTH_ON,
+  users,
+  auditPath: AUDIT_PATH,
+  endSessions: (username) => sessions.deleteOwnedBy(username),
   configFilePath: configFile.path,
   isShuttingDown: () => shuttingDown,
 };
@@ -504,23 +521,29 @@ async function route(req, res) {
     const releaseClient = loginLimiter.reserve(ip);
     const releaseAll = globalLoginLimiter.reserve(ALL_CLIENTS);
     const given = typeof body.password === 'string' ? body.password : '';
+    // Clients that send only a password sign in as the first admin.
+    const account = users.get(normalizeUsername(body.username) || FIRST_ADMIN);
+    const hashChecked = account?.hash;
     /** @type {boolean} */
     let ok;
     try {
       ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
-        && await verifyPassword(given, await storedHash());
+        && await verifyPassword(given, hashChecked ?? await (unknownUserHash ??= hashPassword('no such account')))
+        && Boolean(account);
     } catch (err) {
       releaseClient();
       releaseAll();
       throw err;
     }
-    if (!ok) return fail(res, 401, 'Wrong password');
+    if (!ok || !account) return fail(res, 401, 'Wrong username or password');
     loginLimiter.note(ip, true);
     releaseAll();
+    // The password check takes a while; a reset or removal that landed meanwhile wins.
+    if (users.get(account.username)?.hash !== hashChecked) return fail(res, 401, 'Wrong username or password');
 
     // A new login replaces the session it was made from.
     sessions.delete(sessionOf(req));
-    res.setHeader('Set-Cookie', sessionCookie(req, sessions.create(), SESSION_SECONDS));
+    res.setHeader('Set-Cookie', sessionCookie(req, sessions.create(account.username), SESSION_SECONDS));
     return json(res, 200, { ok: true });
   }
 
@@ -531,7 +554,9 @@ async function route(req, res) {
   }
 
   const publicPath = ['/login.html', '/login.css', '/login.js', '/favicon.svg'].includes(pathname);
-  const authenticated = AUTH_ON && !crossSite && sessions.has(sessionOf(req));
+  const account = AUTH_ON && !crossSite ? users.get(sessions.owner(sessionOf(req)) ?? '') : undefined;
+  const authenticated = Boolean(account);
+  const user = account ? { username: account.username, role: account.role } : null;
   if (AUTH_ON && !publicPath && !webhookCredentials && !authenticated) {
     if (pathname.startsWith('/api/')) return fail(res, 401, 'Sign in required');
     res.statusCode = 302;
@@ -542,7 +567,7 @@ async function route(req, res) {
 
   if (req.method === 'GET' && serveStatic(res, pathname)) return;
 
-  if (await dispatchApi(req, res, url, serverState, authenticated)) return;
+  if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
 
   if (pathname.startsWith('/api/')) return fail(res, 404, 'Unknown endpoint');
   fail(res, 404, 'Not found');
@@ -635,13 +660,13 @@ export function startServer({ port = PORT, host = HOST } = {}) {
     return Promise.reject(err);
   }
   const activeServer = server;
-  started = new Promise((resolveListen) => {
+  started = seedFirstAdmin().then(() => new Promise((resolveListen) => {
     activeServer.listen(port, host, () => {
       activeServer.off('error', onListenError);
       startScheduler(serverState, { paused: PAUSE_SCHEDULER });
       resolveListen(activeServer.address());
     });
-  });
+  }));
   return started;
 }
 
@@ -664,12 +689,16 @@ function banner() {
   const missing = missingSmtpFields(cfg);
   console.log(`  smtp      ${cfg.host}:${cfg.port} ${cfg.configured ? '(configured)' : `(missing ${missing.join(', ')}; set it up in the browser)`}`);
   console.log(`  config    ${rel(configFile.path)}`);
-  if (PASSWORD && !PASSWORD_HASH) console.log('  password  stored in plaintext (MAILROOM_PASSWORD); switch to MAILROOM_PASSWORD_HASH: node src/lib/auth.mjs');
+  if (users.size() > 0 && (PASSWORD || PASSWORD_HASH)) {
+    console.log(`  accounts  ${rel(USERS_PATH)} is in use; MAILROOM_PASSWORD(_HASH) only seeded the first admin and is now ignored`);
+  } else if (PASSWORD && !PASSWORD_HASH) {
+    console.log('  password  stored in plaintext (MAILROOM_PASSWORD); switch to MAILROOM_PASSWORD_HASH: node src/lib/auth.mjs');
+  }
   console.log(`  log       ${rel(LOG_PATH)}`);
   if (!LOOPBACK) {
     if (!TLS_ON) console.log('  transport plain HTTP (MAILROOM_ALLOW_INSECURE=1)');
     console.log(AUTH_ON
-      ? '  access    password required'
+      ? '  access    sign-in required'
       : '  access    NO PASSWORD — anyone who can reach this port can send mail');
   }
   console.log('\n  Ctrl+C to stop.\n');

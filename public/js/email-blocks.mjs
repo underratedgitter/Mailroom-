@@ -7,7 +7,7 @@ export const BLOCK_TYPES = ['heading', 'text', 'image', 'button', 'divider', 'co
 export const COLUMN_BLOCK_TYPES = BLOCK_TYPES.filter((type) => type !== 'columns');
 export const COLUMN_COUNT = 2;
 
-const MAX_BLOCKS = 100;
+export const MAX_BLOCKS = 100;
 const MAX_TEXT = 5000;
 const MAX_SHORT = 300;
 const MAX_URL = 2000;
@@ -31,7 +31,7 @@ const align = (value) => (ALIGNS.includes(/** @type {string} */ (value)) ? /** @
 /** Parses a web or mail address, or null. @param {string} value @param {string[]} protocols */
 function address(value, protocols) {
   const text = value.trim();
-  if (!text || text.length > MAX_URL || /[\s\u0000-\u001f"'<>{}]/.test(text)) return null;
+  if (!text || text.length > MAX_URL || /[\s\p{Cc}"'<>{}]/u.test(text)) return null;
   try {
     return protocols.includes(new URL(text).protocol) ? text : null;
   } catch {

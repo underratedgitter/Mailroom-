@@ -191,7 +191,7 @@ export function initCompose() {
     state.studioDirty = false;
     describeTemplate();
     refreshPreview({ resetIndex: true });
-    if (state.composeTab === 'studio') hooks.loadStudioTemplate({ force: true });
+    if (state.composeTab !== 'message') hooks.loadStudioTemplate({ force: true });
   });
   const refreshForSubject = debounce(() => {
     store.set('subject', ui.subject.value);

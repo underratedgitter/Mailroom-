@@ -250,6 +250,7 @@
             <div class="setup-details__fields form">
               <div class="tabs" role="tablist" aria-label="Compose workspace" id="composeTabs">
                 <button class="tab" role="tab" type="button" id="tabComposeMessage" data-tab="message" aria-controls="panelComposeMessage" aria-selected="true">Message</button>
+                <button class="tab" role="tab" type="button" id="tabComposeVisual" data-tab="visual" aria-controls="panelComposeVisual" aria-selected="false" tabindex="-1">Visual editor</button>
                 <button class="tab" role="tab" type="button" id="tabComposeStudio" data-tab="studio" aria-controls="panelComposeStudio" aria-selected="false" tabindex="-1">Template studio</button>
               </div>
               <div class="actions">
@@ -325,6 +326,50 @@
               <ul class="asset-list" id="assetList"></ul>
               <p class="hint">After uploading, click Insert next to the image, then Save HTML to update the preview.</p>
               <p class="hint" id="assetEmpty">No inline images yet. Upload a PNG, JPG, GIF or WEBP up to 5 MB.</p>
+            </div>
+          </div>
+
+          <div class="tabpanel" role="tabpanel" id="panelComposeVisual" aria-labelledby="tabComposeVisual" hidden>
+            <div class="studio__bar">
+              <p class="hint">Build the email from blocks. Save to refresh the preview.</p>
+              <div class="actions">
+                <span class="status" id="visualStatus" role="status"></span>
+                <button class="btn btn--primary btn--sm" id="visualSaveBtn" type="button" disabled>Save design</button>
+              </div>
+            </div>
+
+            <div class="visual__notice" id="visualNotice">
+              <p class="hint" id="visualNoticeText"></p>
+              <button class="btn btn--sm" id="visualStartBtn" type="button" hidden>Start visual design</button>
+            </div>
+
+            <div class="visual" id="visualEditor" hidden>
+              <div class="actions" id="visualAdd" role="group" aria-label="Add a block">
+                <button class="btn btn--sm" type="button" data-block="heading">Add heading</button>
+                <button class="btn btn--sm" type="button" data-block="text">Add text</button>
+                <button class="btn btn--sm" type="button" data-block="image">Add image</button>
+                <button class="btn btn--sm" type="button" data-block="button">Add button</button>
+                <button class="btn btn--sm" type="button" data-block="divider">Add divider</button>
+                <button class="btn btn--sm" type="button" data-block="columns">Add columns</button>
+              </div>
+              <ol class="vblocks" id="visualBlocks"></ol>
+              <div class="field">
+                <label for="visualAccent">Button color</label>
+                <input id="visualAccent" type="color" value="#2563eb">
+              </div>
+              <div class="field">
+                <label for="visualFooter">Footer text</label>
+                <textarea id="visualFooter" rows="2" placeholder="e.g. Your company, street, city"></textarea>
+                <p class="hint">An Unsubscribe link is always added below the footer text.</p>
+              </div>
+              <div class="studio__assets">
+                <div class="studio__bar">
+                  <span class="label">Inline images</span>
+                  <button class="btn btn--sm" id="visualUploadBtn" type="button" disabled>Upload image</button>
+                </div>
+                <p class="hint">Upload a PNG, JPG, GIF or WEBP, then pick it in an Image block. Links are sent exactly as written; Mailroom adds no tracking.</p>
+                <datalist id="visualImages"></datalist>
+              </div>
             </div>
           </div>
         </form>

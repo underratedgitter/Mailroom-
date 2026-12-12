@@ -281,6 +281,16 @@ template. The roster supports live search and server-side pagination for large
 lists, surfaces custom field values alongside `sent` and `suppressed` badges,
 and the Template page flags any `{{field}}` the list cannot fill.
 
+**Segments** — every saved list is a list, and nothing about existing files
+changes. To send to a segment, add a `tags` column (tags separated by `;`, `,`
+or `|`, case-insensitive) and open **Segment** under the list picker: tick more
+lists to combine them (an address on several lists is mailed once and keeps the
+tags from each) and tick tags to keep only recipients carrying at least one.
+Suppression, already-sent checks, the recipient limit and the fresh review
+apply to the segment exactly as to a single list. API clients send `csv` plus
+`csvs` (more saved list paths) and `tags`; the CLI repeats `--csv` and `--tag`.
+A `tags` column that held free text before is still a `{{tags}}` merge field.
+
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and
 **Plain text** (`text/plain`) inspection toggles, rendered HTML size with a

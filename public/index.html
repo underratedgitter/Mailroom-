@@ -447,6 +447,20 @@
                 <p class="empty__title">No saved lists yet</p>
                 <p class="empty__text">Paste addresses or upload a CSV, then save it as a list.</p>
               </div>
+              <details class="setup-details" id="segment" hidden>
+                <summary id="segmentSummary">Segment</summary>
+                <div class="setup-details__fields stack">
+                  <div class="field" id="segmentListsField">
+                    <span class="label" id="segmentListsLabel">Also include these lists</span>
+                    <div role="group" aria-labelledby="segmentListsLabel" id="segmentLists"></div>
+                  </div>
+                  <div class="field" id="segmentTagsField">
+                    <span class="label" id="segmentTagsLabel">Only recipients tagged</span>
+                    <div role="group" aria-labelledby="segmentTagsLabel" id="segmentTags"></div>
+                    <p class="hint">Add a <code>tags</code> column to a list, with tags separated by <code>;</code>. A recipient on several lists is mailed once.</p>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div class="tabpanel" role="tabpanel" id="panelPaste" aria-labelledby="tabPaste" hidden>

@@ -135,8 +135,10 @@ npm start
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the GUI password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
-| `MAILROOM_PASSWORD` | unset | Plaintext GUI password; still supported, hashed in memory at login time |
+| `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the first administrator's password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
+| `MAILROOM_PASSWORD` | unset | Plaintext password for the first administrator; still supported, hashed before it is stored |
+| `MAILROOM_USERS_FILE` | `users.json` next to the send log | Accounts (name, role, scrypt hash), written with mode 0600 |
+| `AUDIT_LOG` | `audit.jsonl` next to the send log | Audit log of who sent what and who changed accounts, written with mode 0600 |
 | `MAILROOM_SESSION_TTL_SECONDS` | `43200` (12 h) | How long a login lasts; the cookie and the server-side session both expire then |
 | `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (per-client login throttling; the last address in the header is used) |
 | `MAILROOM_TLS_CERT` | unset | Path to a PEM certificate (chain included if needed) |
@@ -177,6 +179,33 @@ constant time. A malformed hash stops startup rather than leaving the app open.
 (Mailroom prints a reminder at startup). To switch, generate a hash for the same
 passphrase, add `MAILROOM_PASSWORD_HASH=...` and delete the `MAILROOM_PASSWORD`
 line; the passphrase people type does not change.
+
+### Accounts and roles
+
+Mailroom has named accounts with two roles. **Administrators** manage settings,
+accounts and read the activity log. **Editors** prepare, preview, schedule and
+send campaigns. Accounts need `MAILROOM_PASSWORD_HASH` (or `MAILROOM_PASSWORD`)
+to be set, so the app is never open.
+
+**Upgrading:** on the first start the existing password becomes the account
+`admin`, stored as a scrypt hash in `users.json`. Sign in as `admin` with the
+same password (the username box on the sign-in page is prefilled; clients that
+send only a password are signed in as `admin`). From then on the variable is
+only used to seed an empty `users.json` and is ignored, so change passwords in
+Settings, not in the environment. Administrators add, edit and remove accounts
+in Settings, which also shows the activity log. Passwords are at least 10
+characters. Removing an account, resetting its password or changing your own
+ends its sessions. You cannot remove yourself or the last administrator.
+
+If every administrator is locked out, stop Mailroom, delete `users.json` and
+start again with `MAILROOM_PASSWORD_HASH` set: the password becomes `admin`
+again (other accounts are lost). A damaged `users.json` stops startup instead
+of guessing.
+
+The activity log (`audit.jsonl`, one JSON line per event) records the account,
+campaign, template, subject and counts for every send start and finish
+(including scheduled and test sends) and account changes. It holds no message
+bodies or passwords; test sends do list the address they went to.
 
 Set both TLS variables together; Mailroom refuses to start if only one is
 present or if either file cannot be read. When TLS is active the session cookie
@@ -600,9 +629,9 @@ Supported SMTP environment variables:
   `MAILROOM_PASSWORD_HASH` or `MAILROOM_PASSWORD` along with either `MAILROOM_TLS_CERT` + `MAILROOM_TLS_KEY`
   or an explicit `MAILROOM_ALLOW_INSECURE=1` for a trusted TLS proxy; otherwise
   startup is refused before the port opens.
-- The GUI password is never compared in plaintext: it is checked as a salted
-  scrypt hash (`MAILROOM_PASSWORD_HASH`, or `MAILROOM_PASSWORD` hashed in memory)
-  with a constant-time comparison, and login attempts are throttled: 8 failures a
+- Passwords are never compared in plaintext: each account is checked against its
+  salted scrypt hash in `users.json` with a constant-time comparison (an unknown
+  username costs the same time as a wrong password), and login attempts are throttled: 8 failures a
   minute per client address, and 60 across all addresses (during which even a
   correct password waits). Behind a reverse proxy, set `MAILROOM_TRUST_PROXY=1`
   so the per-client limit sees the real address instead of the proxy's.

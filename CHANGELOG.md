@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Team accounts with administrator and editor roles replace the single shared password. The existing `MAILROOM_PASSWORD` or `MAILROOM_PASSWORD_HASH` becomes the first administrator, `admin`, on the first start; sign-in without a username still works as `admin`. Administrators manage accounts and settings; editors send. Settings shows the team, a change-password form and an activity log.
+- An audit log (`audit.jsonl`) records who started and finished each send, including scheduled and test sends, and account changes.
 - The repository ships only the generic example templates. Client-specific templates and their images are removed. Copy any you still use into your `templates/` folder.
 - The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
 - `npm start` and `node src/gui.mjs` give the same clear message on Node.js older than 20.6.

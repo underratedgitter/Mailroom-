@@ -282,6 +282,17 @@ folder: `package.json` `files` and `.dockerignore` leave out everything except
 `templates/example-*`, so they are never published or baked into an image. With
 Compose or `docker run`, mount your folder at `/app/templates` as shown above.
 
+**Visual editor** — in **More template options**, the **Visual editor** tab builds an
+email from blocks (heading, text, image, button, divider, two columns) without
+writing HTML. It saves table-based, inline-styled HTML that renders in Gmail and
+Outlook. Everything you type is escaped, links must be `https://`, `http://` or
+`mailto:`, and images are an uploaded `cid:` image or an `https://` address. An
+Unsubscribe link is always added below the footer text, and the email contains no
+tracking pixels or rewritten links. The design is stored in a comment in the
+template, so it reopens in the editor; the Template studio tab still shows and
+edits the raw HTML. HTML edited by hand is replaced only if you reopen the design
+and save it, and plain-HTML templates are untouched unless you start a design.
+
 **Recipients** — a saved `data/*.csv`, a CSV you upload, or addresses pasted straight in:
 
 ```

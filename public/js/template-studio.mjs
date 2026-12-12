@@ -33,18 +33,21 @@ const DEFAULT_TEMPLATE_HTML = `<!doctype html>
 </html>
 `;
 
+// The two editors share one template, so both load it when opened.
+const COMPOSE_PANELS = { message: 'panelComposeMessage', visual: 'panelComposeVisual', studio: 'panelComposeStudio' };
+
 function setComposeTab(tab, { focus = false } = {}) {
-  const next = tab === 'studio' ? 'studio' : 'message';
+  const next = Object.hasOwn(COMPOSE_PANELS, tab) ? tab : 'message';
   state.composeTab = next;
-  if (next === 'studio') ui.templateTools.open = true;
+  if (next !== 'message') ui.templateTools.open = true;
   for (const button of ui.composeTabs.querySelectorAll('[role="tab"]')) {
     const on = button.dataset.tab === next;
     setAttr(button, 'aria-selected', String(on));
     button.tabIndex = on ? 0 : -1;
-    setHidden(button.dataset.tab === 'studio' ? ui.panelComposeStudio : ui.panelComposeMessage, !on);
+    setHidden(ui[COMPOSE_PANELS[button.dataset.tab]], !on);
     if (on && focus) button.focus();
   }
-  if (next === 'studio') loadStudioTemplate();
+  if (next !== 'message') loadStudioTemplate();
 }
 
 function selectedTemplate() {
@@ -61,12 +64,16 @@ export function renderTemplateControls() {
   ui.studioHtml.readOnly = Boolean(t?.bundled);
   ui.studioSaveBtn.disabled = !editable;
   ui.assetBtn.disabled = !editable;
+  ui.visualSaveBtn.disabled = !editable;
+  ui.visualUploadBtn.disabled = !editable;
 }
 
-function setStudioStatus(text, kind = '') {
-  setText(ui.studioStatus, text);
-  setClass(ui.studioStatus, 'is-ok', kind === 'ok');
-  setClass(ui.studioStatus, 'is-bad', kind === 'bad');
+export function setStudioStatus(text, kind = '') {
+  for (const node of [ui.studioStatus, ui.visualStatus]) {
+    setText(node, text);
+    setClass(node, 'is-ok', kind === 'ok');
+    setClass(node, 'is-bad', kind === 'bad');
+  }
 }
 
 function renderAssets() {
@@ -88,7 +95,7 @@ function renderAssets() {
     });
 }
 
-export async function loadStudioTemplate({ force = false, preserveEdits = false } = {}) {
+async function readStudioTemplate({ force = false, preserveEdits = false } = {}) {
   const path = ui.template.value;
   if (!path) {
     state.studioPath = '';
@@ -122,13 +129,18 @@ export async function loadStudioTemplate({ force = false, preserveEdits = false 
   }
 }
 
+export async function loadStudioTemplate(options) {
+  await readStudioTemplate(options);
+  hooks.syncVisualEditor();
+}
+
 async function selectTemplateAndSync(path) {
   store.set('template', path);
   await hooks.loadState();
   ui.template.value = path;
   describeTemplate();
   await refreshPreview({ resetIndex: true });
-  if (state.composeTab === 'studio') await loadStudioTemplate({ force: true });
+  if (state.composeTab !== 'message') await loadStudioTemplate({ force: true });
 }
 
 async function uploadTemplate(file) {
@@ -214,7 +226,7 @@ async function deleteTemplate() {
   }
 }
 
-async function saveStudioTemplate() {
+export async function saveStudioTemplate() {
   const path = ui.template.value;
   if (!path) return;
   ui.studioSaveBtn.disabled = true;
@@ -289,7 +301,7 @@ async function deleteAsset(filename) {
 
 export function initTemplateStudio() {
   ui.templateTools.addEventListener('toggle', () => {
-    if (!ui.templateTools.open && state.composeTab === 'studio') setComposeTab('message');
+    if (!ui.templateTools.open && state.composeTab !== 'message') setComposeTab('message');
   });
   ui.composeTabs.addEventListener('click', (event) => {
     const tab = event.target.closest('[role="tab"]');

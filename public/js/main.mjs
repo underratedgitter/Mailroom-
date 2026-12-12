@@ -31,6 +31,7 @@ import { initSettings, loadSettingsForm, WEBHOOK_PATH } from './settings.mjs';
 import { applyAccess, initTeam, loadTeam } from './team.mjs';
 import { initSuppression, loadSuppression } from './suppression.mjs';
 import { initTemplateStudio, loadStudioTemplate, renderTemplateControls } from './template-studio.mjs';
+import { initVisualEditor } from './visual-editor.mjs';
 
 function options(select, items, preferred) {
   const unchanged = select.options.length === items.length
@@ -244,7 +245,7 @@ function applyState(data) {
   describeCsv();
   renderConn();
   renderDraft();
-  if (state.composeTab === 'studio' && ui.template.value && state.studioPath !== ui.template.value) {
+  if (state.composeTab !== 'message' && ui.template.value && state.studioPath !== ui.template.value) {
     loadStudioTemplate();
   }
 }
@@ -316,6 +317,7 @@ initNavigation();
 initOverview();
 initCompose();
 initTemplateStudio();
+initVisualEditor();
 initRecipients();
 initSend();
 initSchedule();

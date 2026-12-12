@@ -39,6 +39,50 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   await page.frameLocator('#preview').locator('img[src^="data:image/png;base64,"]').waitFor();
 });
 
+test('the visual editor builds, saves and reopens an escaped, link-safe email', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-visual-editor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base);
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.locator('#templateUpload').setInputFiles({ name: 'visual.html', mimeType: 'text/html', buffer: Buffer.from('<p>Plain HTML</p>') });
+  await page.locator('#template option:checked[value="templates/visual.html"]').waitFor({ state: 'attached' });
+  await page.locator('#subject').fill('Visual');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Recipients/ }).click();
+  await page.locator('#pasteBox').fill('person@example.test');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.getByText('More template options', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Visual editor', exact: true }).click();
+
+  await page.locator('#visualNoticeText').filter({ hasText: 'plain HTML' }).waitFor();
+  await page.locator('#visualStartBtn').click();
+  await page.locator('#visualBlocks').getByLabel('Heading text').fill('<b>Hi</b> {{name}}');
+  await page.locator('#visualBlocks').getByLabel('Button link').fill('javascript:alert(1)');
+  await page.locator('.vblock__problem').filter({ hasText: 'https://' }).waitFor();
+  await page.locator('#visualBlocks').getByLabel('Button link').fill('https://example.test/go');
+  await page.locator('#visualFooter').fill('1 Main St');
+  await page.locator('#visualSaveBtn').click();
+  await page.locator('#visualStatus').filter({ hasText: 'Saved' }).waitFor();
+
+  const preview = page.frameLocator('#preview');
+  await preview.getByRole('heading', { name: '<b>Hi</b>' }).waitFor();
+  assert.equal(await preview.locator('h2 b').count(), 0);
+  assert.equal(await preview.locator('a[href="https://example.test/go"]').count(), 1);
+  assert.equal(await preview.locator('script, img').count(), 0);
+
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.getByText('More template options', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Visual editor', exact: true }).click();
+  await page.locator('#visualEditor').waitFor();
+  assert.equal(await page.locator('#visualBlocks').getByLabel('Heading text').inputValue(), '<b>Hi</b> {{name}}');
+  assert.equal(await page.locator('#visualFooter').inputValue(), '1 Main St');
+});
+
 for (const engine of [firefox, webkit]) {
   test(`${engine.name()} composes, suppresses and sends through the SMTP sink`, { timeout: 60_000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'mailroom-browser-'));

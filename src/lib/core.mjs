@@ -240,6 +240,61 @@ export function parseRecipientsText(text, { limit = Infinity } = {}) {
   return { ...finishRecords(records, limit), columns: ['email', 'name', 'company'] };
 }
 
+// Tags live in an optional `tags` (or `tag`) column, so a list without one is
+// a list with no tags and nothing about existing files has to change.
+export const MAX_TAG_LENGTH = 40;
+const TAG_KEYS = ['tags', 'tag'];
+
+/**
+ * Splits a tag cell on ; , or |, lower-cases it and drops blanks and repeats.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function normalizeTags(text) {
+  return [...new Set(String(text ?? '').split(/[;,|]/).map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+}
+
+/** @param {Record<string, string>} rec @returns {string[]} */
+export function recipientTags(rec) {
+  return normalizeTags(TAG_KEYS.map((key) => rec[key] || '').join(';'));
+}
+
+/**
+ * One audience from several lists: a recipient on more than one list is mailed
+ * once and keeps the union of their tags. With `tags`, only recipients carrying
+ * at least one of them stay. The limit applies last.
+ * @param {ParsedRecipients[]} lists
+ * @param {{ tags?: string[], limit?: number }} [options]
+ * @returns {ParsedRecipients}
+ */
+export function mergeLists(lists, { tags = [], limit = Infinity } = {}) {
+  /** @type {Map<string, Recipient>} */
+  const byEmail = new Map();
+  /** @type {Set<string>} */
+  const columns = new Set();
+  let total = 0;
+  let invalid = 0;
+  let duplicates = 0;
+  for (const list of lists) {
+    total += list.total;
+    invalid += list.invalid;
+    duplicates += list.duplicates;
+    for (const column of list.columns) columns.add(column);
+    for (const rec of list.recipients) {
+      const key = rec._email.toLowerCase();
+      const first = byEmail.get(key);
+      if (!first) { byEmail.set(key, { ...rec }); continue; }
+      duplicates++;
+      const union = normalizeTags([...recipientTags(first), ...recipientTags(rec)].join(';'));
+      if (union.length) first.tags = union.join(';');
+    }
+  }
+  const wanted = new Set(normalizeTags(tags.join(';')));
+  const kept = [...byEmail.values()].filter((rec) => !wanted.size || recipientTags(rec).some((tag) => wanted.has(tag)));
+  const recipients = Number.isFinite(limit) ? kept.slice(0, Math.max(1, limit)) : kept;
+  return { recipients, total, invalid, duplicates, truncated: kept.length - recipients.length, columns: [...columns] };
+}
+
 /**
  * @param {string} csvPath
  * @param {{ limit?: number }} [options]

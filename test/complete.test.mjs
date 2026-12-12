@@ -19,7 +19,7 @@ import { loadConfig, parseEnv, saveConfig } from '../src/lib/config.mjs';
 import { signUnsubscribeToken, verifyUnsubscribeToken } from '../src/lib/mailer.mjs';
 import { inspectSenderDns } from '../src/lib/dns.mjs';
 
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const dir = () => mkdtempSync(join(tmpdir(), 'mailroom-complete-'));
 
 const smtpEnv = (sink, extra = {}) => ({

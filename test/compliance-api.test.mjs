@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const smtpEnv = (sink) => ({
@@ -196,13 +196,13 @@ test('the preview of every bundled template has a working unsubscribe link and n
   const server = await startServer({ env: { SMTP_HOST: '127.0.0.1', SMTP_PORT: '2525', EMAIL_FROM: 'Desk <desk@news.example.org>' } });
   t.after(server.stop);
 
-  for (const name of ['bcci-connect', 'bcci-connect-v2', 'bcci-membership']) {
+  for (const name of ['example-newsletter', 'example-announcement']) {
     const preview = await post(server.base, '/api/preview', { csv: CSV, html: `templates/${name}.html`, subject: 'Hi' });
     assert.equal(preview.status, 200, name);
     assert.deepEqual(preview.data.warnings, [], name);
     assert.doesNotMatch(preview.data.html, /\{\{\s*unsubscribe_url/);
   }
-  const v2 = await post(server.base, '/api/preview', { csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi' });
+  const v2 = await post(server.base, '/api/preview', { csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi' });
   assert.match(v2.data.html, /href="mailto:desk@news\.example\.org\?subject=unsubscribe"/);
   const found = Object.fromEntries(v2.data.placeholders.map((p) => [p.name, p.status]));
   assert.equal(found.unsubscribe_url, 'builtin');
@@ -211,7 +211,7 @@ test('the preview of every bundled template has a working unsubscribe link and n
 test('the preview warns when the unsubscribe link cannot work, as on an install with no From address yet', async (t) => {
   const server = await startServer();
   t.after(server.stop);
-  const preview = await post(server.base, '/api/preview', { csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi' });
+  const preview = await post(server.base, '/api/preview', { csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi' });
   assert.equal(preview.status, 200);
   assert.deepEqual(preview.data.warnings.map((w) => w.code), ['placeholder-link', 'no-unsubscribe']);
 });
@@ -220,7 +220,7 @@ test('a test send carries the unsubscribe link of the test address', async (t) =
   const sink = await startSmtpSink();
   const server = await startServer({ env: { ...smtpEnv(sink), UNSUBSCRIBE_URL: 'https://news.example.org/u?e={email}' } });
   t.after(async () => { await server.stop(); await sink.close(); });
-  const sent = await post(server.base, '/api/test', { csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi', to: 'me@example.test' });
+  const sent = await post(server.base, '/api/test', { csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi', to: 'me@example.test' });
   assert.equal(sent.data.ok, true, JSON.stringify(sent.data));
   // The body is quoted-printable, so "=" is "=3D".
   assert.match(sink.messages[0].data, /news\.example\.org\/u\?e=3Dme%40example\.test/);
@@ -237,7 +237,7 @@ test('signed /unsubscribe works without login, keeps GET side-effect-free, suppr
   const cookie = login.headers.get('set-cookie').split(';')[0];
 
   const preview = await post(server.base, '/api/preview', {
-    csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi',
+    csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi',
   }, { cookie });
   assert.equal(preview.status, 200);
   assert.deepEqual(preview.data.warnings, []);
@@ -245,7 +245,7 @@ test('signed /unsubscribe works without login, keeps GET side-effect-free, suppr
   assert.ok(mPrev, 'preview must contain signed unsubscribe URL');
 
   const sent = await post(server.base, '/api/test', {
-    csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi', to: 'one@example.com',
+    csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi', to: 'one@example.com',
   }, { cookie });
   assert.equal(sent.data.ok, true, JSON.stringify(sent.data));
   const raw = sink.messages[0].data.replace(/\r\n[ \t]+/g, ' ');
@@ -337,7 +337,7 @@ test('signed /unsubscribe works when MAILROOM_PUBLIC_URL includes a subpath', as
   const cookie = login.headers.get('set-cookie').split(';')[0];
 
   const preview = await post(server.base, '/api/preview', {
-    csv: CSV, html: 'templates/bcci-connect-v2.html', subject: 'Hi',
+    csv: CSV, html: 'templates/example-newsletter.html', subject: 'Hi',
   }, { cookie });
   const m = preview.data.html.match(/href="https:\/\/mail\.example\.org\/mailroom\/unsubscribe\?token=([^"&]+)"/);
   assert.ok(m, 'preview must include subpath unsubscribe URL');

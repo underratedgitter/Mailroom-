@@ -144,6 +144,7 @@ export const state = {
   studioDirty: false,
   studioAssets: [],
   studioSeq: 0,
+  visualDoc: null, // the design open in the visual editor, or null
 
   sending: false,
   stream: null,
@@ -172,6 +173,7 @@ export const hooks = {
   loadRoster: async () => {},
   renderTemplateControls: () => {},
   loadStudioTemplate: async (_opts) => {},
+  syncVisualEditor: () => {},
   attachJob: (_jobId) => {},
 };
 

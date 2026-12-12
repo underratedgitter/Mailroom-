@@ -195,3 +195,39 @@ test('the send flow walks mailbox, message, recipients and send one step at a ti
   assert.equal(sink.messages.length, 1);
   assert.deepEqual(sink.messages[0].to, ['<ada@example.test>']);
 });
+
+test('administrators sign in, add an editor and see the activity log', { timeout: 40_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-team-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_PASSWORD: 'first-admin-pass' } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+
+  await page.goto(server.base + '/login.html');
+  assert.equal(await page.locator('#username').inputValue(), 'admin');
+  await page.locator('#password').fill('first-admin-pass');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.waitForURL(server.base + '/');
+
+  await page.goto(server.base + '/#/settings');
+  await page.locator('#teamCard').waitFor();
+  await page.locator('#accessText').filter({ hasText: 'Signed in as admin (Administrator)' }).waitFor();
+  await page.locator('#teamName').fill('edith');
+  await page.locator('#teamPass').fill('editor-pass-123');
+  await page.locator('#teamSaveBtn').click();
+  await page.locator('#teamBody tr', { hasText: 'edith' }).waitFor();
+  await page.locator('#auditBody tr', { hasText: 'user.created' }).waitFor();
+
+  const editor = await browser.newPage();
+  await editor.goto(server.base + '/login.html');
+  await editor.locator('#username').fill('edith');
+  await editor.locator('#password').fill('editor-pass-123');
+  await editor.getByRole('button', { name: 'Sign in' }).click();
+  await editor.waitForURL(server.base + '/');
+  await editor.goto(server.base + '/#/settings');
+  await editor.locator('#passwordForm').waitFor();
+  assert.equal(await editor.locator('#teamCard').isVisible(), false);
+  assert.equal(await editor.locator('#auditCard').isVisible(), false);
+});

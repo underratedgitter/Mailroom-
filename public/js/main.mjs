@@ -28,6 +28,7 @@ import { describeCsv, initRecipients, loadRoster, markRosterCurrent, setTab, val
 import { initSchedule, loadQueue, prepareScheduleForm, renderScheduleSummary } from './schedule.mjs';
 import { initSend, listen, lockControls, resumeActiveJob } from './send.mjs';
 import { initSettings, loadSettingsForm, WEBHOOK_PATH } from './settings.mjs';
+import { applyAccess, initTeam, loadTeam } from './team.mjs';
 import { initSuppression, loadSuppression } from './suppression.mjs';
 import { initTemplateStudio, loadStudioTemplate, renderTemplateControls } from './template-studio.mjs';
 
@@ -51,7 +52,7 @@ const ROUTES = [
   { id: 'send', title: 'Send', view: 'viewSend', heading: 'hSend' },
   { id: 'schedule', title: 'Schedule', view: 'viewSchedule', heading: 'hSchedule', enter: () => { prepareScheduleForm(); loadQueue(); } },
   { id: 'suppression', title: 'Suppression list', view: 'viewSuppression', heading: 'hSuppression', enter: () => loadSuppression() },
-  { id: 'settings', title: 'Settings', view: 'viewSettings', heading: 'hSettings', enter: () => { loadSettingsForm(); loadHealth(); } },
+  { id: 'settings', title: 'Settings', view: 'viewSettings', heading: 'hSettings', enter: () => { loadSettingsForm(); loadHealth(); loadTeam(); } },
 ];
 
 function currentRoute() {
@@ -209,6 +210,7 @@ function applyState(data) {
   setText(ui.accessText, data.setup.authRequired
     ? 'A password is required to open Mailroom.'
     : 'Mailroom is only reachable from this computer.');
+  applyAccess();
   setText(ui.aboutVersion, data.app?.version || '—');
   setText(ui.aboutWebhook, data.smtp?.webhookConfigured
     ? 'POST ' + WEBHOOK_PATH + ' · secret configured'
@@ -319,6 +321,7 @@ initSend();
 initSchedule();
 initSuppression();
 initSettings();
+initTeam();
 
 let tick = 0;
 setInterval(async () => {

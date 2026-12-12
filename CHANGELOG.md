@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The repository ships only the generic example templates. Client-specific templates and their images are removed. Copy any you still use into your `templates/` folder.
 - The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
 - `npm start` and `node src/gui.mjs` give the same clear message on Node.js older than 20.6.
 - `docker compose up` stops with a clear message when no password is set, instead of restarting in a loop.

@@ -345,13 +345,13 @@ test('template studio routes require authentication and reject cross-site reques
   t.after(server.stop);
   const routes = [
     ['/api/templates/save', { name: `auth-check-${process.pid}`, html: '<p>hi</p>' }],
-    ['/api/templates/duplicate', { path: 'templates/bcci-connect.html', name: `auth-dup-${process.pid}` }],
-    ['/api/templates/delete', { path: 'templates/bcci-connect.html' }],
-    ['/api/templates/assets', { template: 'templates/bcci-connect.html', filename: 'x.png', dataBase64: 'iVBORw0KGgo=' }],
-    ['/api/templates/assets/delete', { template: 'templates/bcci-connect.html', filename: 'x.png' }],
+    ['/api/templates/duplicate', { path: 'templates/example-newsletter.html', name: `auth-dup-${process.pid}` }],
+    ['/api/templates/delete', { path: 'templates/example-newsletter.html' }],
+    ['/api/templates/assets', { template: 'templates/example-newsletter.html', filename: 'x.png', dataBase64: 'iVBORw0KGgo=' }],
+    ['/api/templates/assets/delete', { template: 'templates/example-newsletter.html', filename: 'x.png' }],
   ];
 
-  assert.equal((await get(server.base, '/api/templates/read?path=templates/bcci-connect.html')).status, 401);
+  assert.equal((await get(server.base, '/api/templates/read?path=templates/example-newsletter.html')).status, 401);
   for (const [path, body] of routes) {
     assert.equal((await post(server.base, path, body)).status, 401, `${path} unauth`);
   }
@@ -409,33 +409,33 @@ test('template asset upload checks magic bytes and rejects spoofed or mismatched
 test('template studio blocks modifying or deleting bundled templates and nested template files', async (t) => {
   const server = await startServer();
   const copyStem = `sec-bundled-copy-${process.pid}`;
-  const nestedRel = `templates/bcci-connect-assets/nested-${process.pid}.html`;
-  mkdirSync(join(ROOT, 'templates/bcci-connect-assets'), { recursive: true });
+  const nestedRel = `templates/example-newsletter-assets/nested-${process.pid}.html`;
+  mkdirSync(join(ROOT, 'templates/example-newsletter-assets'), { recursive: true });
   writeFileSync(join(ROOT, nestedRel), '<p>nested</p>');
   t.after(async () => {
-    rmSync(join(ROOT, nestedRel), { force: true });
+    rmSync(join(ROOT, 'templates/example-newsletter-assets'), { recursive: true, force: true });
     rmSync(join(ROOT, `templates/${copyStem}.html`), { force: true });
     rmSync(join(ROOT, `templates/${copyStem}-assets`), { recursive: true, force: true });
     await server.stop();
   });
 
-  const before = readFileSync(join(ROOT, 'templates/bcci-connect.html'), 'utf8');
-  assert.equal((await post(server.base, '/api/templates/save', { path: 'templates/bcci-connect.html', html: '<p>pwned</p>' })).status, 403);
-  assert.equal((await post(server.base, '/api/templates/delete', { path: 'templates/bcci-connect.html' })).status, 403);
+  const before = readFileSync(join(ROOT, 'templates/example-newsletter.html'), 'utf8');
+  assert.equal((await post(server.base, '/api/templates/save', { path: 'templates/example-newsletter.html', html: '<p>pwned</p>' })).status, 403);
+  assert.equal((await post(server.base, '/api/templates/delete', { path: 'templates/example-newsletter.html' })).status, 403);
   assert.equal((await post(server.base, '/api/templates/assets', {
-    template: 'templates/bcci-connect.html',
+    template: 'templates/example-newsletter.html',
     filename: 'pwn.png',
     dataBase64: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64'),
   })).status, 403);
   assert.equal((await post(server.base, '/api/templates/assets/delete', {
-    template: 'templates/bcci-connect.html',
-    filename: 'BCCI-Connect-Logo.png',
+    template: 'templates/example-newsletter.html',
+    filename: 'logo.png',
   })).status, 403);
-  assert.equal(readFileSync(join(ROOT, 'templates/bcci-connect.html'), 'utf8'), before);
+  assert.equal(readFileSync(join(ROOT, 'templates/example-newsletter.html'), 'utf8'), before);
 
   // Reading and duplicating a bundled template remain allowed.
-  assert.equal((await get(server.base, '/api/templates/read?path=templates/bcci-connect.html')).status, 200);
-  assert.equal((await post(server.base, '/api/templates/duplicate', { path: 'templates/bcci-connect.html', name: copyStem })).status, 201);
+  assert.equal((await get(server.base, '/api/templates/read?path=templates/example-newsletter.html')).status, 200);
+  assert.equal((await post(server.base, '/api/templates/duplicate', { path: 'templates/example-newsletter.html', name: copyStem })).status, 201);
 
   // Nested files inside -assets or subdirectories are outside the template set.
   assert.equal((await get(server.base, `/api/templates/read?path=${encodeURIComponent(nestedRel)}`)).status, 400);
@@ -455,10 +455,10 @@ test('template studio rejects path traversal, encoded separators, null bytes, an
   assert.equal((await post(server.base, '/api/templates/save', { name: stem, html: '<p>ok</p>' })).status, 201);
 
   for (const badPath of [
-    'templates/../templates/bcci-connect.html',
+    'templates/../templates/example-newsletter.html',
     'templates%2F..%2Fpackage.json',
     '/etc/passwd',
-    'templates/bcci-connect.html\0.png',
+    'templates/example-newsletter.html\0.png',
   ]) {
     assert.equal((await get(server.base, `/api/templates/read?path=${encodeURIComponent(badPath)}`)).status, 400, badPath);
   }

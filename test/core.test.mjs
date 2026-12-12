@@ -203,11 +203,11 @@ test('renaming an image is picked up without a restart', () => {
     writeFileSync(join(dir, 'logo.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
     assert.equal(attachmentsFor('<img src="cid:logo">', dir).length, 1);
 
-    renameSync(join(dir, 'logo.png'), join(dir, 'BCCI-Connect-Logo.png'));
+    renameSync(join(dir, 'logo.png'), join(dir, 'Renamed-Logo.png'));
     assert.equal(attachmentsFor('<img src="cid:logo">', dir).length, 0);
-    const renamed = attachmentsFor('<img src="cid:BCCI-Connect-Logo">', dir);
+    const renamed = attachmentsFor('<img src="cid:Renamed-Logo">', dir);
     assert.equal(renamed.length, 1);
-    assert.equal(renamed[0].filename, 'BCCI-Connect-Logo.png');
+    assert.equal(renamed[0].filename, 'Renamed-Logo.png');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1060,7 +1060,7 @@ test('every bundled template ships a working unsubscribe link and no dead links'
   const rec = { _email: 'a@example.test', _name: 'A', _company: 'Co' };
   const dir = fileURLToPath(new URL('../templates', import.meta.url));
   const names = readdirSync(dir).filter((name) => name.endsWith('.html'));
-  assert.ok(names.length >= 3);
+  assert.ok(names.length >= 2);
   for (const name of names) {
     const html = render(readFileSync(join(dir, name), 'utf8'), rec, unsubscribeConfig);
     assert.deepEqual(linkWarnings(html), [], name);

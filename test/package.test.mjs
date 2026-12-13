@@ -41,7 +41,7 @@ test('shipped code, docs and packaging do not reference removed client templates
   const entries = readdirSync(ROOT_PATH, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name).slice(ROOT_PATH.length))
-    .filter((path) => !/^(node_modules|\.git|data|logs|test)\//.test(path) && /\.(mjs|js|json|md|html|css|ya?ml)$|^(Dockerfile|\.dockerignore)$/.test(path));
+    .filter((path) => !/^(node_modules|\.git|data|logs|test)\/|(^|\/)node_modules\//.test(path) && /\.(mjs|js|json|md|html|css|ya?ml)$|^(Dockerfile|\.dockerignore)$/.test(path));
   assert.ok(entries.length > 20, 'scans the repo');
   assert.deepEqual(entries.filter((path) => client.test(readFileSync(join(ROOT_PATH, path), 'utf8'))), []);
 });

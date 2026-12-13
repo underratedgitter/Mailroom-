@@ -460,6 +460,37 @@ browser, where the queue and its history can be seen.
   settles at roughly 170 MB RSS after a few thousand large messages (it does
   not keep growing). Reloading the log at start is linear in its size.
 
+### Sending through Amazon SES
+
+For lists beyond what a mailbox allows, Mailroom can send through the Amazon SES
+API instead of SMTP. It is off until you choose it: set
+`MAILROOM_SEND_PROVIDER=ses` together with `SES_REGION` (for example
+`eu-west-1`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (plus
+`AWS_SESSION_TOKEN` for temporary credentials). Everything else behaves as
+before: the rate ceilings, suppression, `List-Unsubscribe`, resume and the send
+log. No AWS SDK is installed; requests are signed by Mailroom itself.
+
+What you need on the AWS side (Mailroom cannot do these for you):
+
+1. An AWS account with SES set up in one region, the sender domain or address
+   verified there (SES stays in its sandbox until AWS grants production access).
+2. An IAM user whose only permissions are `ses:SendEmail` and
+   `ses:GetAccount`. Put its keys in the environment, never in a list or
+   template.
+3. For bounces and complaints, an SNS topic that SES publishes to (a
+   configuration set with an event destination, named in `SES_CONFIGURATION_SET`,
+   or notifications on the verified identity). Subscribe an HTTPS endpoint
+   `https://mailroom:<MAILROOM_WEBHOOK_SECRET>@your-host/api/webhooks/bounces`;
+   Mailroom confirms the subscription itself, only for an `https`
+   `sns.<region>.amazonaws.com` address. Permanent bounces and complaints then
+   land in the suppression list; transient bounces are only counted. Mailroom
+   authenticates SNS by that shared secret and does not verify SNS's own
+   message signature, so serve the endpoint over HTTPS and keep the secret long.
+
+Addresses SES refuses because they are on its own suppression list are added to
+yours. `SES_ENDPOINT` overrides the API address (a VPC endpoint, or a local
+fake while testing; plain `http` is accepted only for `localhost`).
+
 ## Deliverability and compliance
 
 What Mailroom does on every message, from the CLI, the browser and scheduled
@@ -505,10 +536,11 @@ sends alike:
   Mailroom events and direct Postmark, Resend, Amazon SES and SendGrid event
   payloads.
   Use a logged-in admin session or configure `MAILROOM_WEBHOOK_SECRET` and
-  send `Authorization: Bearer <secret>` or
-  `X-Mailroom-Signature: sha256=<hmac-hex>`. A provider integration can use a
-  forwarding service to unwrap any outer envelope and add Mailroom's
-  credentials. Confirmed permanent bounces and complaints are added to
+  send `Authorization: Bearer <secret>`, HTTP Basic with the secret as the
+  password (what Amazon SNS sends for a `https://user:secret@host/...` URL), or
+  `X-Mailroom-Signature: sha256=<hmac-hex>`. Amazon SNS envelopes around SES
+  events are unwrapped; for other providers a forwarding service can unwrap the
+  outer envelope and add Mailroom's credentials. Confirmed permanent bounces and complaints are added to
   suppression. The response counts transient bounces in `ignoredSoft` and
   events that cannot be classified or applied in `ignoredUnknown`.
 - **Sender DNS pre-flight.** Settings checks MX, SPF (including the RFC 7208
@@ -542,7 +574,12 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `MAILROOM_UNSUBSCRIBE_SECRET` | generated in `logs/.unsubscribe-secret` | Explicit HMAC secret for signing `/unsubscribe` tokens across CLI and server restarts |
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |
-| `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
+| `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / Basic-password / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
+| `MAILROOM_SEND_PROVIDER` | `smtp` | `ses` sends through the Amazon SES API instead of SMTP (see [Sending through Amazon SES](#sending-through-amazon-ses)) |
+| `SES_REGION` (or `AWS_REGION`) | unset | SES region, such as `eu-west-1`; required with `ses` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | unset | IAM credentials for SES; the first two are required with `ses` |
+| `SES_CONFIGURATION_SET` | unset | SES configuration set attached to every message (for event publishing) |
+| `SES_ENDPOINT` | `https://email.<region>.amazonaws.com` | Override the SES API address (`https`, or `http` for localhost) |
 | `DKIM_SELECTOR` | unset | Default DKIM selector tested by DNS pre-flight checks when none is entered |
 | `SUPPRESSION_FILE` | `data/suppressed.csv` under the state directory | Suppression list location shared by the CLI and browser unless overridden (CLI: `--suppression-file`) |
 | `SCHEDULE_FILE` | `logs/schedule.json` | Scheduled campaign queue file location |

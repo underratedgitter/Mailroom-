@@ -16,6 +16,10 @@
  *   # 3. Send to everyone (resumable)
  *   npm run send -- ... --campaign newsletter-nov --send
  *
+ * A segment: repeat --csv to combine lists (an address on several lists is
+ * mailed once) and repeat --tag to keep only recipients carrying at least one
+ * of those tags (the `tags` column, separated by ; , or |).
+ *
  * The browser front end (npm start) drives the exact same engine in
  * src/lib/core.mjs.
  *
@@ -27,7 +31,7 @@
  * The send log is --log, else SEND_LOG, else logs/sent.jsonl in the install
  * folder: the same file the browser uses, wherever the CLI is run from.
  *
- * Flags: --delay 4000 (ms between sends), --limit 100, --log path/to/sent.jsonl,
+ * Flags: --csv (repeatable), --tag (repeatable), --delay 4000 (ms between sends), --limit 100, --log path/to/sent.jsonl,
  *        --campaign <id> (labels the log so a re-run resumes that campaign),
  *        --send (actually send), --test addr (single test recipient),
  *        --dump file.html (render one recipient, send nothing).
@@ -37,6 +41,7 @@ import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  mergeLists,
   recipientsFromFile,
   render,
   renderSubject,
@@ -76,7 +81,8 @@ let values;
 try {
   ({ values } = parseArgs({
     options: {
-      csv: { type: 'string' },
+      csv: { type: 'string', multiple: true },
+      tag: { type: 'string', multiple: true },
       html: { type: 'string' },
       subject: { type: 'string' },
       'assets-dir': { type: 'string' },
@@ -108,10 +114,10 @@ if (values.suppress !== undefined) {
   process.exit(0);
 }
 
-const csvArg = values.csv || die('--csv is required');
+const csvArgs = values.csv?.length ? values.csv : die('--csv is required');
 const htmlArg = values.html || die('--html is required');
 const subjectTemplate = values.subject || die('--subject is required');
-if (!existsSync(csvArg)) die(`CSV not found: ${csvArg}`);
+for (const csvArg of csvArgs) if (!existsSync(csvArg)) die(`CSV not found: ${csvArg}`);
 if (!existsSync(htmlArg)) die(`Template not found: ${htmlArg}`);
 
 try {
@@ -140,13 +146,13 @@ const limit = values.limit === undefined ? Infinity : wholeNumber('--limit', val
 
 let parsed;
 try {
-  parsed = recipientsFromFile(csvArg, { limit });
+  parsed = mergeLists(csvArgs.map((csvArg) => recipientsFromFile(csvArg)), { tags: values.tag, limit });
 } catch (err) {
   die(errMsg(err));
 }
 const recipients = parsed.recipients;
 
-if (!recipients.length) die('No valid email addresses found in the CSV');
+if (!recipients.length) die(values.tag?.length ? 'No recipients carry the selected tags' : 'No valid email addresses found in the CSV');
 
 let limits;
 try {

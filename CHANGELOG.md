@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Amazon SES API sending: `MAILROOM_SEND_PROVIDER=ses` (with `SES_REGION` and AWS keys) sends through SES instead of SMTP, for lists beyond what a mailbox allows. Off by default; SMTP is unchanged. SES bounces and complaints arriving through an SNS topic now feed the suppression list: the bounce webhook unwraps SNS envelopes, accepts HTTP Basic auth, and confirms SNS subscriptions at `https` SNS addresses only.
 - Signup form: set `MAILROOM_SIGNUP_LIST` and `/subscribe` serves an embeddable form with double opt-in. A signed, 24-hour link is emailed; confirming adds the address to the list unless it is suppressed. The reply never reveals whether an address is already known, and submissions are rate limited. Off by default.
 - Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.
 - A desktop app (`desktop/`, Electron) packages Mailroom as a macOS `.dmg` and a Windows installer, so no Node or Docker is needed. A new workflow builds unsigned installers as artifacts; signing and notarization steps are documented in the README.

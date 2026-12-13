@@ -10,6 +10,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { workspaceRoot } from './config.mjs';
 import nodemailer from 'nodemailer';
+import { createSesTransport } from './ses.mjs';
 import { resolveSmtpConfig, bulkFields, addressDomain, unsubscribeLink } from './mailer.mjs';
 import { badRequest, errMsg, errCode } from './errors.mjs';
 
@@ -1420,6 +1421,10 @@ export function createMailer(cfg = resolveSmtpConfig(), { inlineAssets } = {}) {
 
   function getTransport() {
     if (transport) return transport;
+    if (cfg.provider === 'ses') {
+      transport = nodemailer.createTransport(createSesTransport(cfg.ses));
+      return transport;
+    }
     transport = nodemailer.createTransport({
       host: cfg.host,
       port: cfg.port,

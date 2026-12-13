@@ -72,20 +72,25 @@ function smtpConfigFrom(body) {
     maxPerDay: textSetting(body.maxPerDay, process.env.MAX_PER_DAY ?? ''),
     isLocal,
     configured: Boolean((user && pass) || isLocal),
+    provider: current.provider,
+    ses: current.ses,
   };
 }
 
 /** @param {FormSmtpConfig} cfg @param {unknown} secure @returns {SettingsIssue | null} */
 function smtpConnectionIssue(cfg, secure) {
-  if (!cfg.host) return { field: 'host', error: 'SMTP host is required' };
-  if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
-    return { field: 'port', error: 'SMTP port must be a whole number between 1 and 65535' };
+  // On SES the SMTP fields are not used, so they need not be filled in.
+  if (cfg.provider !== 'ses') {
+    if (!cfg.host) return { field: 'host', error: 'SMTP host is required' };
+    if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
+      return { field: 'port', error: 'SMTP port must be a whole number between 1 and 65535' };
+    }
+    if (secure !== undefined && ![true, false, 'true', 'false'].some((mode) => mode === secure)) {
+      return { field: 'secure', error: 'Invalid TLS mode: secure must be true (implicit TLS) or false (STARTTLS)' };
+    }
+    if (!cfg.isLocal && !cfg.user) return { field: 'user', error: 'Mailbox address is required' };
+    if (!cfg.isLocal && !cfg.pass) return { field: 'pass', error: 'An SMTP password or app password is required' };
   }
-  if (secure !== undefined && ![true, false, 'true', 'false'].some((mode) => mode === secure)) {
-    return { field: 'secure', error: 'Invalid TLS mode: secure must be true (implicit TLS) or false (STARTTLS)' };
-  }
-  if (!cfg.isLocal && !cfg.user) return { field: 'user', error: 'Mailbox address is required' };
-  if (!cfg.isLocal && !cfg.pass) return { field: 'pass', error: 'An SMTP password or app password is required' };
   const lineBreak = lineBreakIssue(cfg, ['host', 'user', 'from']);
   if (lineBreak) return lineBreak;
   if (cfg.from && !addressDomain(cfg.from)) return { field: 'from', error: 'Enter a full From address such as desk@example.com' };

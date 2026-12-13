@@ -1,5 +1,5 @@
 // Authenticated bounce & spam-complaint webhook receiver (/api/webhooks/bounces).
-// Accepts Mailroom, AWS SES, Postmark, Resend and SendGrid payloads.
+// Accepts Mailroom, AWS SES (directly or through SNS), Postmark, Resend and SendGrid payloads.
 // Only confirmed permanent bounces and complaints update suppression.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -10,7 +10,20 @@ import { httpError } from '../lib/errors.mjs';
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
 
 /**
- * Verifies Bearer token or `X-Mailroom-Signature: sha256=<hex>` over raw JSON bytes.
+ * @param {string} given
+ * @param {string} expected
+ * @returns {boolean}
+ */
+function sameSecret(given, expected) {
+  const actual = Buffer.from(given, 'utf8');
+  const target = Buffer.from(expected, 'utf8');
+  return actual.length === target.length && timingSafeEqual(actual, target);
+}
+
+/**
+ * Verifies a Bearer token, the password of HTTP Basic credentials (how Amazon
+ * SNS sends the user:password of its endpoint URL; the user name is ignored),
+ * or `X-Mailroom-Signature: sha256=<hex>` over raw JSON bytes.
  * @param {IncomingMessage} req
  * @param {Buffer} rawBody
  * @param {string} secret
@@ -22,9 +35,11 @@ export function verifyWebhookSignature(req, rawBody, secret) {
 
   const auth = String(req.headers.authorization || '').trim();
   if (auth.toLowerCase().startsWith('bearer ')) {
-    const actual = Buffer.from(auth.slice(7).trim(), 'utf8');
-    const target = Buffer.from(expectedSecret, 'utf8');
-    return actual.length === target.length && timingSafeEqual(actual, target);
+    return sameSecret(auth.slice(7).trim(), expectedSecret);
+  }
+  if (auth.toLowerCase().startsWith('basic ')) {
+    const decoded = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8');
+    return sameSecret(decoded.slice(decoded.indexOf(':') + 1), expectedSecret);
   }
 
   const header = String(req.headers['x-mailroom-signature'] || req.headers['x-hub-signature-256'] || '').trim();
@@ -90,6 +105,53 @@ function postmarkBounce(event) {
     : code === 2 || code === '2' || code === 4096 || code === '4096' ? 'soft'
       : 'unknown';
   return !type || bounceKind(type) === fromCode ? fromCode : 'unknown';
+}
+
+// Amazon SNS delivers SES notifications as an envelope whose `Message` is the
+// event as JSON text, after first asking the endpoint to confirm the
+// subscription by fetching a URL. That URL is fetched only if it is an https
+// SNS address: it comes from the request, so anything else would let a caller
+// aim this server at any host.
+const SNS_HOST = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d\.amazonaws\.com(?:\.cn)?$/;
+
+/**
+ * @param {unknown} value
+ * @returns {URL | null} the URL when it is one SNS would send, else null
+ */
+export function snsConfirmationUrl(value) {
+  try {
+    const url = new URL(String(value));
+    const ok = url.protocol === 'https:' && !url.username && !url.password && !url.port && SNS_HOST.test(url.hostname);
+    return ok ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Confirms an SNS subscription. Never follows redirects.
+ * @param {URL} url
+ * @param {typeof fetch} [fetchImpl]
+ * @returns {Promise<boolean>}
+ */
+export async function confirmSnsSubscription(url, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {unknown} item @returns {unknown} the event inside an SNS notification, else the item itself */
+function unwrapSns(item) {
+  const envelope = record(item);
+  if (envelope.Type !== 'Notification' || typeof envelope.Message !== 'string') return item;
+  try {
+    return JSON.parse(envelope.Message);
+  } catch {
+    return {};
+  }
 }
 
 /** @param {unknown} raw @returns {WebhookSignal} */
@@ -172,6 +234,15 @@ export const routes = [
         return fail(400, 'Invalid JSON body: expected an object or array');
       }
 
+      const envelope = /** @type {Record<string, unknown>} */ (parsed);
+      if (envelope.Type === 'SubscriptionConfirmation') {
+        const url = snsConfirmationUrl(envelope.SubscribeURL);
+        if (!url) return fail(400, 'SubscribeURL must be an https Amazon SNS address');
+        return (await confirmSnsSubscription(url))
+          ? json(200, { ok: true, subscribed: true })
+          : fail(502, 'Amazon SNS did not confirm the subscription');
+      }
+
       const items = Array.isArray(parsed)
         ? parsed
         : Array.isArray(/** @type {Record<string, unknown>} */ (parsed).events)
@@ -185,7 +256,7 @@ export const routes = [
       let ignoredSoft = 0;
       let ignoredUnknown = 0;
       for (const item of items) {
-        const signal = extractSignal(item);
+        const signal = extractSignal(unwrapSns(item));
         if (signal.kind === 'soft') ignoredSoft += signal.addresses.length || 1;
         else if (!signal.addresses.length || signal.kind === 'unknown') ignoredUnknown++;
         else if (signal.kind === 'hard') hardBounces.push(...signal.addresses);

@@ -229,6 +229,24 @@ function wholeProblem(env, name, min) {
 }
 
 /**
+ * Signups are off unless a list is named; the list lives in data/ and the
+ * confirmation links need a public address to point at.
+ * @param {ConfigValues} env
+ * @returns {string | null}
+ */
+function signupProblem(env) {
+  const list = String(env.MAILROOM_SIGNUP_LIST ?? '').trim();
+  if (!list) return null;
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.csv$/i.test(list)) {
+    return `MAILROOM_SIGNUP_LIST must be a plain .csv file name such as subscribers.csv (the file lives in data/), got "${list}"`;
+  }
+  if (!String(env.MAILROOM_PUBLIC_URL ?? '').trim()) {
+    return 'MAILROOM_SIGNUP_LIST needs MAILROOM_PUBLIC_URL: confirmation links point at it';
+  }
+  return null;
+}
+
+/**
  * Problems with the SMTP variables alone (what the CLI needs).
  * @param {ConfigValues} [env]
  * @returns {string[]}
@@ -299,6 +317,7 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
     wholeProblem(env, 'SCHEDULER_INTERVAL_MS', 1),
     wholeProblem(env, 'SEND_LOG_MAX_BYTES', 0),
     wholeProblem(env, 'SEND_LOG_KEEP', 1),
+    signupProblem(env),
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
   for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));

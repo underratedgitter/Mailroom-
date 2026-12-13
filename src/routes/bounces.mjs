@@ -112,7 +112,7 @@ function postmarkBounce(event) {
 // subscription by fetching a URL. That URL is fetched only if it is an https
 // SNS address: it comes from the request, so anything else would let a caller
 // aim this server at any host.
-const SNS_HOST = /^sns\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/;
+const SNS_HOST = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d\.amazonaws\.com(?:\.cn)?$/;
 
 /**
  * @param {unknown} value

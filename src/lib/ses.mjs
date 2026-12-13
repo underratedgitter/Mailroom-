@@ -78,7 +78,8 @@ function apiError(status, type, message) {
   /** @type {Error & { code?: string, responseCode?: number, command?: string, response?: string }} */
   const err = new Error(`SES ${type || status}: ${message}`);
   if (/quota/i.test(message)) return err; // fatal by its wording, whatever the status
-  if (ACCOUNT_ERRORS.test(type) || status === 401 || status === 403) {
+  // An unverified sender (or, in the sandbox, recipient) fails every message alike.
+  if (ACCOUNT_ERRORS.test(type) || status === 401 || status === 403 || /not verified|identities failed/i.test(message)) {
     err.code = 'EAUTH';
   } else if (/suppression list/i.test(message)) {
     // SES refuses an address it already holds as a past hard bounce or complaint.
@@ -156,7 +157,13 @@ export function createSesTransport(ses) {
     } catch (err) {
       throw networkError(err, onMaybeSent);
     }
-    return readReply(res);
+    try {
+      return await readReply(res);
+    } catch (err) {
+      // SES answered 200 but the reply was cut off: it has the message.
+      if (res.ok) throw networkError(err, onMaybeSent);
+      throw err;
+    }
   }
 
   return {

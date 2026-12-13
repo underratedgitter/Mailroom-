@@ -38,6 +38,11 @@ async function startFakeSes(reply = () => null) {
       requests.push(request);
       const custom = reply(request);
       if (custom === 'drop') return req.socket.destroy();
+      if (custom === 'truncate') {
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': '200' });
+        res.write('{"MessageId":');
+        return setTimeout(() => req.socket.destroy(), 20);
+      }
       const { status = 200, headers = {}, body } = custom || {
         body: req.method === 'GET' ? { SendingEnabled: true } : { MessageId: 'ses-id-' + requests.length },
       };
@@ -169,7 +174,8 @@ test('SES errors are classified the way the send loop expects', async (t) => {
     ['sending paused', { status: 400, headers: type('SendingPausedException'), body: { message: 'Sending is paused for this account.' } }, 'fatal'],
     ['sender not verified', { status: 400, headers: type('MailFromDomainNotVerifiedException'), body: { message: 'Mail from domain not verified.' } }, 'fatal'],
     ['quota', { status: 400, headers: type('MessageRejected'), body: { message: 'Daily message quota exceeded.' } }, 'fatal'],
-    ['rejected', { status: 400, headers: type('MessageRejected'), body: { message: 'Email address is not verified.' } }, 'permanent'],
+    ['unverified identity', { status: 400, headers: type('MessageRejected'), body: { message: 'Email address is not verified. The following identities failed the check in region EU-WEST-1: desk@local.test' } }, 'fatal'],
+    ['rejected', { status: 400, headers: type('MessageRejected'), body: { message: 'Message contains invalid characters.' } }, 'permanent'],
     ['suppression list', { status: 400, headers: type('MessageRejected'), body: { message: 'Address is on the account-level suppression list.' } }, 'bounce'],
     ['proxy page', { status: 502, body: 'Bad gateway' }, 'transient'],
   ];
@@ -199,6 +205,27 @@ test('a dead link before or during the request is told apart', async (t) => {
   assert.equal(refused.success, false);
   assert.equal(refused.uncertain, false, 'nothing left this machine');
   assert.equal(isTransient(refused), true);
+});
+
+test('a reply cut off after SES accepted the message is uncertain, not failed', async (t) => {
+  const ses = await startFakeSes((req) => (req.method === 'POST' ? 'truncate' : null));
+  t.after(ses.close);
+  const result = await createMailer(resolveSmtpConfig(sesEnv(ses.url))).send(message);
+  assert.equal(result.success, false);
+  assert.equal(result.uncertain, true, 'SES may have sent it; a resume must not treat it as unsent');
+});
+
+test('settings can be saved and tested on SES without SMTP credentials', async (t) => {
+  const ses = await startFakeSes();
+  const server = await startServer({ env: sesEnv(ses.url) });
+  t.after(async () => { await server.stop(); await ses.close(); });
+  const tested = await post(server.base, '/api/settings/test', { from: 'Desk <desk@local.test>' });
+  assert.equal(tested.status, 200, JSON.stringify(tested.data));
+  assert.equal(tested.data.ok, true);
+  const saved = await post(server.base, '/api/settings', { from: 'Desk <desk@local.test>', replyTo: 'help@example.com' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.ok, true);
+  assert.equal((await get(server.base, '/api/settings')).data.replyTo, 'help@example.com');
 });
 
 test('a campaign sends through SES and holds back an address SES refuses as a past bounce', async (t) => {
@@ -317,6 +344,8 @@ test('snsConfirmationUrl accepts SNS addresses only, and confirmation reports th
   assert.equal(snsConfirmationUrl('https://sns.cn-north-1.amazonaws.com.cn/?x=1')?.hostname, 'sns.cn-north-1.amazonaws.com.cn');
   assert.equal(snsConfirmationUrl('https://sns.eu-west-1.amazonaws.com:8443/'), null);
   assert.equal(snsConfirmationUrl('https://s3.eu-west-1.amazonaws.com/'), null);
+  assert.equal(snsConfirmationUrl('https://sns.s3.amazonaws.com/'), null, 'a bucket named sns is not SNS');
+  assert.equal(snsConfirmationUrl('https://sns.s3-website-us-east-1.amazonaws.com/'), null);
   assert.equal(snsConfirmationUrl(undefined), null);
 
   const url = snsConfirmationUrl('https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription');

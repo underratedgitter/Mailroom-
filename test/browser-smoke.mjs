@@ -274,6 +274,7 @@ test('administrators sign in, add an editor and see the activity log', { timeout
   await editor.locator('#passwordForm').waitFor();
   assert.equal(await editor.locator('#teamCard').isVisible(), false);
   assert.equal(await editor.locator('#auditCard').isVisible(), false);
+});
 
 test('a segment combines saved lists and narrows them by tag', { timeout: 30_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-segment-'));

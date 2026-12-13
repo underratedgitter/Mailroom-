@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configProblems } from '../src/lib/config.mjs';
 import { signUnsubscribeToken, verifyUnsubscribeToken } from '../src/lib/mailer.mjs';
-import { addSubscriber, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
+import { addSubscriber, mailboxKey, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
 import { get, startServer, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
@@ -26,6 +26,13 @@ test('a confirmation token binds the address, expires, and is not an unsubscribe
   assert.equal(verifyConfirmToken(signUnsubscribeToken('reader@example.com', SECRET), [SECRET], NOW), null);
   assert.equal(verifyUnsubscribeToken(token, SECRET), null);
   assert.equal(signConfirmToken('not an address', SECRET), '');
+});
+
+test('mailboxKey folds the spellings that reach one inbox', () => {
+  assert.equal(mailboxKey('Victim+news@Example.com'), 'victim@example.com');
+  assert.equal(mailboxKey('v.i.c.tim+a@gmail.com'), 'victim@gmail.com');
+  assert.equal(mailboxKey('v.ictim@googlemail.com'), 'victim@gmail.com');
+  assert.equal(mailboxKey('a.b@example.com'), 'a.b@example.com', 'dots count outside Gmail');
 });
 
 test('addSubscriber creates the list, extends an existing one in its own columns, and never adds twice', () => {
@@ -230,6 +237,21 @@ test('sign-ups are rate limited per client and per address', async (t) => {
   for (let i = 0; i < 6; i++) codes.push((await s.submit({ email: `p${i}@example.com` })).status);
   assert.deepEqual(codes.slice(0, 2), [200, 200]);
   assert.ok(codes.includes(429), JSON.stringify(codes));
+  assert.equal(codes.at(-1), 429);
+});
+
+test('plus-addresses and Gmail dots do not multiply the mails one inbox receives', async (t) => {
+  const s = await signupServer(t);
+  for (const email of ['victim+a@example.com', 'victim+b@example.com', 'victim+c@example.com']) await s.submit({ email });
+  await wait(600);
+  assert.equal(s.sink.messages.length, 2);
+});
+
+test('guessing confirmation tokens is rate limited', async (t) => {
+  const s = await signupServer(t);
+  const codes = [];
+  for (let i = 0; i < 22; i++) codes.push((await s.confirm(`junk${i}`)).status);
+  assert.equal(codes[0], 400);
   assert.equal(codes.at(-1), 429);
 });
 

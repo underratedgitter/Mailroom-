@@ -26,6 +26,18 @@ const cleanName = (value) => String(value ?? '').replace(/\p{Cc}+/gu, ' ').trim(
 const keyFor = (secret) => createHmac('sha256', secret).update(PURPOSE).digest();
 
 /**
+ * The mailbox an address really delivers to, for limiting mail per inbox:
+ * "+tag" suffixes are dropped everywhere and dots too at Gmail.
+ * @param {string} email
+ */
+export function mailboxKey(email) {
+  const [local, domain] = email.trim().toLowerCase().split('@');
+  const gmail = domain === 'gmail.com' || domain === 'googlemail.com';
+  const base = local.split('+')[0];
+  return `${gmail ? base.replaceAll('.', '') : base}@${gmail ? 'gmail.com' : domain}`;
+}
+
+/**
  * Whether the text can be mailed and is short enough to be a real address.
  * @param {string} email
  */

@@ -340,8 +340,10 @@ that open links cannot subscribe anyone. Suppressed addresses are checked again
 at that moment and never added. The reply is the same whether the address is
 new, already listed or suppressed, and the mail is sent after replying, so the
 form cannot be used to find out who is on the list. Submissions are limited
-(5 per client per 10 minutes, 200 an hour in all, 2 mails an hour to any one
-address); behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
+(5 per client per 10 minutes, 200 confirmation mails an hour in all, 2 an hour
+to any one inbox, counting `+tag` and Gmail dot variants as one). These
+confirmation mails go through your SMTP account but are not counted by
+`MAX_PER_HOUR` and the other sending limits. Behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
 the real client. New lists get `email,name,subscribed` columns, the last one
 recording when consent was confirmed; an existing comma separated list keeps
 its own columns. Nothing in these pages tracks visitors.

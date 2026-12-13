@@ -45,7 +45,7 @@ import {
   describeInterruption,
 } from './lib/core.mjs';
 import { missingSmtpFields, previousUnsubscribeSecrets } from './lib/mailer.mjs';
-import { addSubscriber, isSignupAddress, isSubscribed, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
+import { addSubscriber, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
@@ -257,11 +257,12 @@ const loginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 8 });
 const ALL_CLIENTS = '*';
 const globalLoginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 60 });
 // Public signups send mail to whatever address is typed in, so every
-// submission counts: per client, in total, and per address (which stops the
-// form being used to flood one person's inbox).
+// submission counts per client; mail sent counts in total and per inbox (which
+// stops the form being used to flood one person's inbox).
 const signupClientLimiter = createLoginLimiter({ windowMs: 10 * 60_000, maxAttempts: 5 });
 const signupTotalLimiter = createLoginLimiter({ windowMs: 60 * 60_000, maxAttempts: 200 });
 const signupAddressLimiter = createLoginLimiter({ windowMs: 60 * 60_000, maxAttempts: 2 });
+const signupConfirmLimiter = createLoginLimiter({ windowMs: 10 * 60_000, maxAttempts: 20 });
 
 /** @param {IncomingMessage} req @param {string} token @param {number} maxAgeSeconds */
 function sessionCookie(req, token, maxAgeSeconds) {
@@ -449,29 +450,48 @@ async function handleSignup(req, res, url, kind) {
       return renderPage(res, 429, { title: 'Subscribe', heading: 'Too many requests', message: 'Please try again later.' });
     }
     signupClientLimiter.note(ip, false);
-    signupTotalLimiter.note(ALL_CLIENTS, false);
 
     const form = new URLSearchParams(await readSmallBody(req));
     const email = (form.get('email') || '').trim().toLowerCase();
     if (!isSignupAddress(email)) {
       return renderPage(res, 400, { title: 'Subscribe', heading: 'Check the address', message: 'That does not look like an email address.', form: SIGNUP_FORM(pathname) });
     }
-    // Real visitors never see the third field; a filled one means a script.
-    const skip = Boolean(form.get('website'))
-      || isSuppressed(SUPPRESSION_PATH, email)
-      || isSubscribed(SIGNUP_PATH, email)
-      || signupAddressLimiter.isBlocked(email);
-    if (!skip) {
-      signupAddressLimiter.note(email, false);
-      sendConfirmation(email, form.get('name') || '').catch((err) => console.error('[signup] confirmation failed:', errMsg(err)));
+    // Every lookup runs whatever the others found, so the work done before
+    // replying is the same for every address. A filled third field (hidden
+    // from real visitors) means a script.
+    const mailbox = mailboxKey(email);
+    const known = [
+      isSuppressed(SUPPRESSION_PATH, email),
+      isSubscribed(SIGNUP_PATH, email),
+      signupAddressLimiter.isBlocked(mailbox),
+      Boolean(form.get('website')),
+    ].some(Boolean);
+    if (!known) {
+      signupAddressLimiter.note(mailbox, false);
+      // Only mail that goes out counts toward the hourly total, so junk posts
+      // cannot use it up and lock real visitors out.
+      signupTotalLimiter.note(ALL_CLIENTS, false);
     }
-    return renderPage(res, 200, {
+    renderPage(res, 200, {
       title: 'Check your email',
       heading: 'Check your email',
       message: 'If that address can be subscribed, a confirmation link is on its way. Nothing is added until you open it and confirm.',
     });
+    // After the reply, so the time it took does not depend on the address.
+    if (!known) {
+      const name = form.get('name') || '';
+      setImmediate(() => sendConfirmation(email, name).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
+    }
+    return;
   }
 
+  if (req.method === 'POST') {
+    const ip = clientIp(req);
+    if (signupConfirmLimiter.isBlocked(ip)) {
+      return renderPage(res, 429, { title: 'Confirm', heading: 'Too many requests', message: 'Please try again later.' });
+    }
+    signupConfirmLimiter.note(ip, false);
+  }
   let token = url.searchParams.get('token') || '';
   if (req.method === 'POST') token ||= new URLSearchParams(await readSmallBody(req)).get('token') || '';
   const verified = verifyConfirmToken(token, [loadOrCreateUnsubscribeSecret(), ...previousUnsubscribeSecrets()]);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Signup form: set `MAILROOM_SIGNUP_LIST` and `/subscribe` serves an embeddable form with double opt-in. A signed, 24-hour link is emailed; confirming adds the address to the list unless it is suppressed. The reply never reveals whether an address is already known, and submissions are rate limited. Off by default.
 - Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.
 - A visual editor in Compose builds emails from heading, text, image, button, divider and column blocks and saves email-safe, table-based HTML with no tracking. The raw HTML Template studio is unchanged.
 - The repository ships only the generic example templates. Client-specific templates and their images are removed. Copy any you still use into your `templates/` folder.

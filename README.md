@@ -291,6 +291,32 @@ apply to the segment exactly as to a single list. API clients send `csv` plus
 `csvs` (more saved list paths) and `tags`; the CLI repeats `--csv` and `--tag`.
 A `tags` column that held free text before is still a `{{tags}}` merge field.
 
+**Signup form** — off until you set `MAILROOM_SIGNUP_LIST` (a file name such as
+`subscribers.csv`, kept in `data/`) and `MAILROOM_PUBLIC_URL`. Then
+`https://your-host/subscribe` serves a form, and any page can post to it:
+
+```html
+<form method="POST" action="https://your-host/subscribe">
+  <input type="email" name="email" required>
+  <input type="text" name="name" placeholder="Name (optional)">
+  <input type="text" name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+  <button type="submit">Subscribe</button>
+</form>
+```
+
+Signup is double opt-in. The form emails a link through your SMTP account (valid
+24 hours, signed with the unsubscribe secret), and the address joins the list
+only when its owner opens the link and presses **Confirm**, so mail scanners
+that open links cannot subscribe anyone. Suppressed addresses are checked again
+at that moment and never added. The reply is the same whether the address is
+new, already listed or suppressed, and the mail is sent after replying, so the
+form cannot be used to find out who is on the list. Submissions are limited
+(5 per client per 10 minutes, 200 an hour in all, 2 mails an hour to any one
+address); behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
+the real client. New lists get `email,name,subscribed` columns, the last one
+recording when consent was confirmed; an existing comma separated list keeps
+its own columns. Nothing in these pages tracks visitors.
+
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and
 **Plain text** (`text/plain`) inspection toggles, rendered HTML size with a
@@ -459,6 +485,7 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `UNSUBSCRIBE_MAILTO` | Reply-To, else From | Mailbox that receives "unsubscribe" mail |
 | `UNSUBSCRIBE_URL` | unset | External `https://` one-click endpoint you host; `{email}` is replaced (overrides `MAILROOM_PUBLIC_URL`) |
 | `MAILROOM_PUBLIC_URL` | unset | Public `https://` origin of this Mailroom server for signed one-click `/unsubscribe` links (works without logging in) |
+| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` |
 | `MAILROOM_UNSUBSCRIBE_SECRET` | generated in `logs/.unsubscribe-secret` | Explicit HMAC secret for signing `/unsubscribe` tokens across CLI and server restarts |
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |

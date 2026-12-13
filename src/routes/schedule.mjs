@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
+import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
 import { resolveInput } from './recipients.mjs';
 import { delayFrom, runningJob, startCampaign } from './send.mjs';
@@ -17,6 +18,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
  *   id: string,
  *   at: string,
  *   createdAt?: string,
+ *   createdBy?: string | null,
  *   campaign: string,
  *   subject: string,
  *   template: string,
@@ -177,11 +179,12 @@ async function fireScheduled(entry, state) {
     const job = startCampaign({
       parsed: { recipients },
       templateHtml: template.html,
+      templatePath: template.path,
       assetsDir: template.assetsDir,
       subject: entry.subject,
       campaignId,
       alreadySent: sentAddresses(readLog(state.logPath), campaignId),
-    }, state, { delay: delayFrom(entry.delay) });
+    }, state, { delay: delayFrom(entry.delay), actor: entry.createdBy ?? null, scheduleId: entry.id });
     job.scheduleId = entry.id;
 
     const summary = /** @type {JobSummary | null} */ (await job.finished);
@@ -365,7 +368,7 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/schedule',
-    handler: async ({ readJson, json, fail, state }) => {
+    handler: async ({ readJson, json, fail, state, user }) => {
       const body = await readJson();
       const input = resolveInput(body, state);
       // Queueing before SMTP is set up is allowed; the run re-checks when it fires.
@@ -386,6 +389,7 @@ export const routes = [
         id: randomUUID(),
         at: new Date(at).toISOString(),
         createdAt: new Date().toISOString(),
+        createdBy: user?.username ?? null,
         campaign: input.campaignId,
         subject: input.subject,
         template: rel(input.templatePath, state),
@@ -405,6 +409,9 @@ export const routes = [
       };
       list.push(entry);
       writeSchedule(list, state);
+      appendAudit(state.auditPath, entry.createdBy ?? null, 'schedule.created', {
+        scheduleId: entry.id, campaign: entry.campaign, at: entry.at, recipients: entry.recipients.length,
+      });
 
       return json(201, {
         entry: scheduleView(state).find((e) => e.id === entry.id),
@@ -416,7 +423,7 @@ export const routes = [
   {
     method: 'POST',
     pattern: /^\/api\/schedule\/([\w-]+)\/(cancel|run|reschedule)$/,
-    handler: async ({ match, readJson, json, fail, state }) => {
+    handler: async ({ match, readJson, json, fail, state, user }) => {
       const body = match?.[2] === 'reschedule' ? await readJson() : null;
       const list = readSchedule(state);
       const entry = match ? list.find((e) => e.id === match[1]) : null;
@@ -428,6 +435,7 @@ export const routes = [
         }
         entry.status = 'cancelled';
         writeSchedule(list, state);
+        appendAudit(state.auditPath, user?.username ?? null, 'schedule.cancelled', { scheduleId: entry.id, campaign: entry.campaign });
         return json(200, { ok: true });
       }
 
@@ -454,6 +462,7 @@ export const routes = [
       entry.at = new Date().toISOString();
       entry.status = 'pending';
       writeSchedule(list, state);
+      appendAudit(state.auditPath, user?.username ?? null, 'schedule.run_now', { scheduleId: entry.id, campaign: entry.campaign });
       tick(state).catch(() => {});
       return json(202, { ok: true });
     },

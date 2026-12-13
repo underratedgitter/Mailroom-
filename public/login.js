@@ -1,5 +1,6 @@
 const form = document.getElementById('form');
 const input = document.getElementById('password');
+const username = document.getElementById('username');
 const button = document.getElementById('submit');
 const error = document.getElementById('error');
 
@@ -11,7 +12,7 @@ form.addEventListener('submit', async (event) => {
     const res = await fetch('/api/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password: input.value }),
+      body: JSON.stringify({ username: username.value, password: input.value }),
     });
     if (res.ok) {
       window.location.replace('/');

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.
 - A desktop app (`desktop/`, Electron) packages Mailroom as a macOS `.dmg` and a Windows installer, so no Node or Docker is needed. A new workflow builds unsigned installers as artifacts; signing and notarization steps are documented in the README.
 - A visual editor in Compose builds emails from heading, text, image, button, divider and column blocks and saves email-safe, table-based HTML with no tracking. The raw HTML Template studio is unchanged.
 - The repository ships only the generic example templates. Client-specific templates and their images are removed. Copy any you still use into your `templates/` folder.

@@ -9,9 +9,11 @@ import {
   resolveSmtpConfig,
   runCampaign,
 } from '../lib/core.mjs';
+import { appendAudit } from '../lib/audit.mjs';
 import { conflict, errMsg, errStatus, httpError } from '../lib/errors.mjs';
 import { captureInlineAssets, consumeReview, draftRevision, resolveInput, snapshotInlineAssets } from './recipients.mjs';
 import { complianceIssue, smtpState } from './settings.mjs';
+import { rel } from './templates.mjs';
 
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
@@ -46,6 +48,7 @@ import { complianceIssue, smtpState } from './settings.mjs';
  * @typedef {{
  *   parsed: { recipients: Recipient[] },
  *   templateHtml: string,
+ *   templatePath?: string,
  *   subject: string,
  *   assetsDir: string | null,
  *   campaignId: string,
@@ -145,11 +148,35 @@ function emit(job, event) {
  * Used by POST /api/send and by the scheduler.
  * @param {StartCampaignInput} input
  * @param {ServerState} state
- * @param {{ delay?: number, cfg?: SmtpConfig, inlineAssets?: InlineAssets, reviewHolds?: ReviewHolds }} [options]
+ * @param {{ delay?: number, cfg?: SmtpConfig, inlineAssets?: InlineAssets, reviewHolds?: ReviewHolds, actor?: string | null, scheduleId?: string }} [options]
+ *   actor is the account the audit log names; scheduleId marks a run fired from the queue.
  * @returns {CampaignJob}
  */
-export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig(), inlineAssets, reviewHolds } = {}) {
+export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig(), inlineAssets, reviewHolds, actor = null, scheduleId } = {}) {
   const job = createJob(state);
+  const campaign = input.campaignId || null;
+  appendAudit(state.auditPath, actor, 'send.started', {
+    jobId: job.id,
+    campaign,
+    subject: input.subject,
+    template: input.templatePath ? rel(input.templatePath, state) : null,
+    recipients: input.parsed.recipients.length,
+    skipped: countAlreadySent(input.parsed.recipients, input.alreadySent),
+    via: scheduleId ? 'schedule' : 'manual',
+    ...(scheduleId ? { scheduleId } : {}),
+  });
+  job.finished.then((summary) => {
+    const done = /** @type {JobSummary | null} */ (summary);
+    appendAudit(state.auditPath, actor, 'send.finished', {
+      jobId: job.id,
+      campaign,
+      sent: done?.sent ?? 0,
+      failed: done?.failed ?? 0,
+      skipped: done?.skipped ?? 0,
+      stopped: Boolean(done?.stopped) || job.cancelled,
+      ...(done?.error ? { error: done.error } : {}),
+    });
+  });
 
   (async () => {
     const mailer = createMailer(cfg, { inlineAssets });
@@ -215,7 +242,7 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/test',
-    handler: async ({ readJson, json, fail, state }) => {
+    handler: async ({ readJson, json, fail, state, user }) => {
       if (runningJob()) return fail(409, 'A campaign is running — send the test when it finishes');
       const body = await readJson();
       const input = resolveInput(body, state);
@@ -244,6 +271,7 @@ export const routes = [
           html,
           assetsDir: input.assetsDir,
         });
+        appendAudit(state.auditPath, user?.username ?? null, 'test.sent', { to, subject: input.subject, ok: result.success });
         return json(200, {
           ok: result.success,
           uncertain: !result.success && result.uncertain,
@@ -261,7 +289,7 @@ export const routes = [
   {
     method: 'POST',
     path: '/api/send',
-    handler: async ({ readJson, json, fail, state }) => {
+    handler: async ({ readJson, json, fail, state, user }) => {
       const body = await readJson();
       if (body.confirm !== true) return fail(400, 'Send was not confirmed');
       const reviewId = body.reviewId;
@@ -282,7 +310,7 @@ export const routes = [
       const delay = delayFrom(body.delay);
       let job;
       try {
-        job = startCampaign(input, state, { delay, cfg, inlineAssets, reviewHolds: review.holds });
+        job = startCampaign(input, state, { delay, cfg, inlineAssets, reviewHolds: review.holds, actor: user?.username ?? null });
       } catch (err) {
         return fail(resStatus(err), errMsg(err));
       }

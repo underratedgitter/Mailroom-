@@ -1,4 +1,6 @@
 node_modules/
+desktop/stage/
+desktop/dist/
 .env
 *.log
 .DS_Store

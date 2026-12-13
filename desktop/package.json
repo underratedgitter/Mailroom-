@@ -1,0 +1,58 @@
+{
+  "name": "mailroom-desktop",
+  "productName": "Mailroom",
+  "version": "2.1.0",
+  "private": true,
+  "description": "Mailroom as a one-click desktop app for macOS and Windows",
+  "author": "Mailroom",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "stage": "node scripts/stage.mjs",
+    "start": "electron .",
+    "verify:stage": "node scripts/check-stage.mjs",
+    "dist:mac": "npm run stage && electron-builder --mac dmg --x64 --arm64 --publish never",
+    "dist:win": "npm run stage && electron-builder --win nsis --x64 --publish never"
+  },
+  "build": {
+    "appId": "io.github.underratedgitter.mailroom",
+    "productName": "Mailroom",
+    "copyright": "Mailroom contributors, MIT license",
+    "artifactName": "Mailroom-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.mjs",
+      "launch.mjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "stage/mailroom",
+        "to": "mailroom"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg"
+      ],
+      "identity": null
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false
+    }
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

@@ -1,0 +1,66 @@
+name: Desktop app
+
+# Builds the unsigned macOS and Windows installers and keeps them as workflow
+# artifacts. No signing keys are used here; see "Desktop app" in the README for
+# what a signed release needs.
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'src/**', 'public/**', 'templates/example-*', 'data/recipients.example.csv', 'package*.json', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'public/**', 'templates/example-*', 'data/recipients.example.csv', 'package*.json', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, script: dist:mac, artifacts: 'desktop/dist/*.dmg' }
+          - { name: Windows, os: windows-latest, script: dist:win, artifacts: 'desktop/dist/*.exe' }
+
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Stage the app
+        run: npm run stage
+
+      - name: Start the staged server
+        run: npm run verify:stage
+
+      - name: Build installer
+        run: npm run ${{ matrix.script }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mailroom-${{ matrix.name }}-unsigned
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: error
+          retention-days: 14

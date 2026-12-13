@@ -320,6 +320,28 @@ queue rather than going out stale, and you decide what to do with it. If the
 process dies mid-send, that entry is put back in line on the next start. Only
 one campaign runs at a time, so a scheduled send waits for any manual run to finish.
 
+## Desktop app (macOS and Windows)
+
+`desktop/` packages Mailroom as an installable app so a non-technical user needs neither Node nor Docker. It is Electron: the same server runs inside the app, bound to `127.0.0.1` only, and the window shows it. Your workspace (settings, templates, lists, send log) lives in the app's user-data folder (`~/Library/Application Support/Mailroom/workspace` on macOS, `%APPDATA%\Mailroom\workspace` on Windows), seeded once with the example template and example list. Scheduled sends only run while the app is open; closing the window quits it, after the message in flight finishes.
+
+Build an unsigned installer on the matching OS:
+
+```bash
+cd desktop
+npm ci
+npm run dist:mac   # dist/*.dmg (x64 and arm64)
+npm run dist:win   # dist/*.exe
+```
+
+The "Desktop app" workflow does the same on GitHub-hosted macOS and Windows runners and keeps the unsigned installers as workflow artifacts. It uses no secrets. `desktop/` has its own `package.json`, so the Electron download does not affect the main package, its audit or the Docker image.
+
+Unsigned builds work but show an operating-system warning. macOS: right-click the app and choose Open; if it says the app is damaged, run `xattr -cr /Applications/Mailroom.app`. Windows: SmartScreen shows "unknown publisher"; choose More info, then Run anyway.
+
+To ship a build without those warnings you must supply, at release time (never commit them):
+
+- macOS: an Apple Developer Program membership, a "Developer ID Application" certificate exported as `.p12` (`CSC_LINK`, `CSC_KEY_PASSWORD`), and notarization credentials (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`). Remove `"identity": null` from `desktop/package.json` and set `mac.notarize` to `true`.
+- Windows: a code-signing certificate (`.pfx` via `CSC_LINK` and `CSC_KEY_PASSWORD`, or an EV or cloud-HSM certificate and the matching electron-builder signing options). SmartScreen reputation still builds over time unless the certificate is EV.
+
 ## Command line
 
 ```bash

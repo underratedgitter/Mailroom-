@@ -178,10 +178,15 @@ if (process.env.MAILROOM_PUBLIC_URL) loadOrCreateUnsubscribeSecret();
 const cfg = resolveSmtpConfig();
 console.log('\nSMTP');
 console.log('────');
-console.log(`  host      ${cfg.host}:${cfg.port} (${cfg.secure ? 'implicit TLS' : 'STARTTLS required'})`);
-console.log(`  user      ${cfg.user || '(not set)'}`);
-console.log(`  from      ${cfg.from}`);
-console.log(`  password  ${cfg.pass ? '(set)' : '(not set)'}`);
+if (cfg.provider === 'ses') {
+  console.log(`  provider  Amazon SES API, region ${cfg.ses.region || '(not set)'}${cfg.ses.accessKeyId ? '' : ' (no access key)'}`);
+  console.log(`  from      ${cfg.from}`);
+} else {
+  console.log(`  host      ${cfg.host}:${cfg.port} (${cfg.secure ? 'implicit TLS' : 'STARTTLS required'})`);
+  console.log(`  user      ${cfg.user || '(not set)'}`);
+  console.log(`  from      ${cfg.from}`);
+  console.log(`  password  ${cfg.pass ? '(set)' : '(not set)'}`);
+}
 console.log(`  recipients ${recipients.length}${alreadySentCount ? ` (${alreadySentCount} already sent, will skip)` : ''}`);
 console.log(`  delay     ${delayMs}ms between sends`);
 console.log(`  ceiling   ${limits.perHour ? `${limits.perHour} messages/hour` : 'no hourly limit'}${limits.perDomainPerHour ? `, ${limits.perDomainPerHour} per domain` : ''}${limits.perDay ? `, ${limits.perDay}/day` : ''}`);
@@ -212,7 +217,9 @@ if (!values.send && !values.test && !values.dump) {
   }
   console.log(`\nRendered ${recipients.length} recipient(s).`);
   if (!cfg.configured) {
-    console.log('SMTP is not configured yet — set SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/EMAIL_FROM');
+    console.log(cfg.provider === 'ses'
+      ? 'SES is not configured yet — set SES_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY'
+      : 'SMTP is not configured yet — set SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/EMAIL_FROM');
     console.log('(or pass --env-file to a file that has them) before using --test or --send.');
   }
   console.log('Next: --test you@example.com  then  --send\n');

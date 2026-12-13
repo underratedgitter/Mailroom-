@@ -72,6 +72,8 @@ function smtpConfigFrom(body) {
     maxPerDay: textSetting(body.maxPerDay, process.env.MAX_PER_DAY ?? ''),
     isLocal,
     configured: Boolean((user && pass) || isLocal),
+    provider: current.provider,
+    ses: current.ses,
   };
 }
 

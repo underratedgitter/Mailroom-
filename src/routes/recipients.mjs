@@ -212,7 +212,7 @@ export function draftRevision(input, cfg, assets) {
   const hash = createHash('sha256');
   hash.update(JSON.stringify([
     input.source, input.tags, input.templatePath, input.templateHtml, input.subject, input.campaignId,
-    input.parsed.recipients, cfg.host, cfg.port, cfg.secure, cfg.requireTLS, cfg.user, cfg.from, cfg.replyTo,
+    input.parsed.recipients, cfg.provider, cfg.ses.region, cfg.host, cfg.port, cfg.secure, cfg.requireTLS, cfg.user, cfg.from, cfg.replyTo,
     cfg.unsubscribeUrl, cfg.unsubscribeMailto, cfg.publicUrl,
   ]));
   for (const [cid, { filename, content }] of assets) {

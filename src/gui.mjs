@@ -862,7 +862,8 @@ function banner() {
   console.log(`  ─────────────`);
   console.log(`  url       ${TLS_ON ? 'https' : 'http'}://${HOST}:${PORT}`);
   const missing = missingSmtpFields(cfg);
-  console.log(`  smtp      ${cfg.host}:${cfg.port} ${cfg.configured ? '(configured)' : `(missing ${missing.join(', ')}; set it up in the browser)`}`);
+  const sender = cfg.provider === 'ses' ? `ses       ${cfg.ses.region || '(no region)'}` : `smtp      ${cfg.host}:${cfg.port}`;
+  console.log(`  ${sender} ${cfg.configured ? '(configured)' : `(missing ${missing.join(', ')}${cfg.provider === 'ses' ? '' : '; set it up in the browser'})`}`);
   console.log(`  config    ${rel(configFile.path)}`);
   if (users.size() > 0 && (PASSWORD || PASSWORD_HASH)) {
     console.log(`  accounts  ${rel(USERS_PATH)} is in use; MAILROOM_PASSWORD(_HASH) only seeded the first admin and is now ignored`);

@@ -19,9 +19,94 @@ const SETTINGS_FIELDS = {
   maxPerDay: 'setMaxPerDay',
 };
 
+// Presets only fill the server fields; credentials stay with the user.
+const PROVIDER_PRESETS = {
+  gmail: {
+    host: 'smtp.gmail.com',
+    port: '465',
+    secure: 'true',
+    hint: 'Gmail and Google Workspace use an app password. Use your full address as the mailbox address.',
+  },
+  microsoft: {
+    host: 'smtp.office365.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Microsoft 365 and Outlook.com use STARTTLS on port 587 with your mailbox address and password.',
+  },
+  fastmail: {
+    host: 'smtp.fastmail.com',
+    port: '465',
+    secure: 'true',
+    hint: 'Fastmail needs an app password with SMTP access enabled.',
+  },
+  postmark: {
+    host: 'smtp.postmarkapp.com',
+    port: '587',
+    secure: 'false',
+    hint: 'Use your Postmark Server API token as both the mailbox address and the SMTP password.',
+  },
+  sendgrid: {
+    host: 'smtp.sendgrid.net',
+    port: '587',
+    secure: 'false',
+    hint: 'Use apikey as the mailbox address and your SendGrid API key as the SMTP password.',
+  },
+  mailgun: {
+    host: 'smtp.mailgun.org',
+    port: '587',
+    secure: 'false',
+    hint: 'Use the SMTP username and password from your Mailgun domain settings.',
+  },
+  ses: {
+    host: 'email-smtp.us-east-1.amazonaws.com',
+    port: '465',
+    secure: 'true',
+    hint: 'Amazon SES SMTP uses SMTP credentials, not AWS access keys. Change the region in the host to match your SES region.',
+  },
+  custom: {
+    hint: 'Use the host, port and connection mode from your provider or relay.',
+  },
+};
+
+export function providerForHost(host) {
+  const value = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!value) return 'custom';
+  for (const [id, preset] of Object.entries(PROVIDER_PRESETS)) {
+    if (preset.host === value) return id;
+  }
+  if (value === 'smtp-mail.outlook.com') return 'microsoft';
+  if (/^email-smtp\.[a-z0-9-]+\.amazonaws\.com$/.test(value)) return 'ses';
+  if (/^smtp\.(?:[a-z0-9-]+\.)?mailgun\.org$/.test(value)) return 'mailgun';
+  return 'custom';
+}
+
 let savedMailbox = null;
 let fieldError = null;
 let formRevision = 0;
+
+function updateProviderHint() {
+  const preset = PROVIDER_PRESETS[ui.setProvider.value] || PROVIDER_PRESETS.custom;
+  setText(ui.setProviderHint, preset.hint || '');
+}
+
+function syncProviderFromHost() {
+  ui.setProvider.value = providerForHost(ui.setHost.value);
+  updateProviderHint();
+}
+
+function applyProviderPreset() {
+  const preset = PROVIDER_PRESETS[ui.setProvider.value] || PROVIDER_PRESETS.custom;
+  if (preset.host) {
+    ui.setHost.value = preset.host;
+    ui.setPort.value = preset.port;
+    ui.setSecure.value = preset.secure;
+  }
+  updateProviderHint();
+  updatePasswordHint();
+  formRevision++;
+  state.settingsDirty = true;
+  setSettingsStatus('');
+}
 
 function rememberSavedMailbox(settings) {
   savedMailbox = settings.passwordSet
@@ -63,6 +148,7 @@ export async function loadSettingsForm() {
     if (ui.setHost.value.toLowerCase() !== 'smtp.gmail.com' || settings.port !== 465 || !settings.secure) {
       ui.setServerOptions.open = true;
     }
+    syncProviderFromHost();
     updatePasswordHint();
   } catch (err) {
     toast(err.message, 'bad');
@@ -255,8 +341,10 @@ export function initSettings() {
     state.settingsDirty = true;
     setSettingsStatus('');
     if (event.target === fieldError?.input) clearSettingsFieldError();
+    if (event.target === ui.setHost) syncProviderFromHost();
     if (event.target === ui.setHost || event.target === ui.setUser) updatePasswordHint();
   });
+  ui.setProvider.addEventListener('change', applyProviderPreset);
   // The two common ports each imply a mode; pick it so the selector starts right.
   ui.setPort.addEventListener('change', () => {
     const port = Number(ui.setPort.value);

@@ -3,11 +3,11 @@ import globals from 'globals';
 
 export default [
   {
-    ignores: ['node_modules/**', 'logs/**', 'data/**', 'templates/**'],
+    ignores: ['node_modules/**', 'logs/**', 'data/**', 'templates/**', 'desktop/stage/**', 'desktop/dist/**'],
   },
   js.configs.recommended,
   {
-    files: ['bin/**/*.mjs', 'scripts/**/*.mjs', 'src/**/*.mjs', 'test/**/*.mjs', 'eslint.config.mjs'],
+    files: ['bin/**/*.mjs', 'scripts/**/*.mjs', 'src/**/*.mjs', 'test/**/*.mjs', 'desktop/**/*.mjs', 'eslint.config.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',

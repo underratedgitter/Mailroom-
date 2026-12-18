@@ -19,6 +19,7 @@ COPY bin ./bin
 COPY src ./src
 COPY public ./public
 COPY --chown=node:node templates ./templates
+COPY data/recipients.example.csv ./data/
 
 RUN mkdir -p data logs /home/node/.mailroom \
  && chown node:node data logs /home/node/.mailroom

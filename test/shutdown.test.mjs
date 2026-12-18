@@ -10,7 +10,7 @@ import { startServer, post, get, wait, CSV, reviewedSend } from './helpers/serve
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SEND = join(ROOT, 'src/send.mjs');
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 
 const exited = (child) => new Promise((done) => {
   if (child.exitCode !== null || child.signalCode !== null) return done({ code: child.exitCode, signal: child.signalCode });

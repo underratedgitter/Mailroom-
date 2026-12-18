@@ -39,6 +39,50 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   await page.frameLocator('#preview').locator('img[src^="data:image/png;base64,"]').waitFor();
 });
 
+test('the visual editor builds, saves and reopens an escaped, link-safe email', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-visual-editor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base);
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.locator('#templateUpload').setInputFiles({ name: 'visual.html', mimeType: 'text/html', buffer: Buffer.from('<p>Plain HTML</p>') });
+  await page.locator('#template option:checked[value="templates/visual.html"]').waitFor({ state: 'attached' });
+  await page.locator('#subject').fill('Visual');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Recipients/ }).click();
+  await page.locator('#pasteBox').fill('person@example.test');
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.getByText('More template options', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Visual editor', exact: true }).click();
+
+  await page.locator('#visualNoticeText').filter({ hasText: 'plain HTML' }).waitFor();
+  await page.locator('#visualStartBtn').click();
+  await page.locator('#visualBlocks').getByLabel('Heading text').fill('<b>Hi</b> {{name}}');
+  await page.locator('#visualBlocks').getByLabel('Button link').fill('javascript:alert(1)');
+  await page.locator('.vblock__problem').filter({ hasText: 'https://' }).waitFor();
+  await page.locator('#visualBlocks').getByLabel('Button link').fill('https://example.test/go');
+  await page.locator('#visualFooter').fill('1 Main St');
+  await page.locator('#visualSaveBtn').click();
+  await page.locator('#visualStatus').filter({ hasText: 'Saved' }).waitFor();
+
+  const preview = page.frameLocator('#preview');
+  await preview.getByRole('heading', { name: '<b>Hi</b>' }).waitFor();
+  assert.equal(await preview.locator('h2 b').count(), 0);
+  assert.equal(await preview.locator('a[href="https://example.test/go"]').count(), 1);
+  assert.equal(await preview.locator('script, img').count(), 0);
+
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.getByText('More template options', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Visual editor', exact: true }).click();
+  await page.locator('#visualEditor').waitFor();
+  assert.equal(await page.locator('#visualBlocks').getByLabel('Heading text').inputValue(), '<b>Hi</b> {{name}}');
+  assert.equal(await page.locator('#visualFooter').inputValue(), '1 Main St');
+});
+
 for (const engine of [firefox, webkit]) {
   test(`${engine.name()} composes, suppresses and sends through the SMTP sink`, { timeout: 60_000 }, async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'mailroom-browser-'));
@@ -104,6 +148,23 @@ for (const engine of [firefox, webkit]) {
     assert.ok(sink.messages.every(({ data }) => data.includes('Subject: Mailroom browser smoke')));
   });
 }
+
+test('a first-run Recipients page offers the example list', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-example-list-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base + '/#/recipients');
+
+  const example = page.getByRole('button', { name: 'Try the two-address example list' });
+  await example.click();
+  await page.locator('#rosterList').getByText('priya@example.com', { exact: true }).waitFor();
+  assert.equal(await page.locator('#rosterSource').textContent(), 'recipients.example.csv');
+  assert.equal(await example.isVisible(), false);
+});
 
 test('the send flow walks mailbox, message, recipients and send one step at a time', { timeout: 60_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-simple-browser-'));
@@ -213,4 +274,68 @@ test('reconnecting to a campaign replays each progress record once', { timeout: 
     return [before, replay(streams[1])];
   });
   assert.deepEqual(counts, [1, 1]);
+});
+
+test('administrators sign in, add an editor and see the activity log', { timeout: 40_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-team-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_PASSWORD: 'first-admin-pass' } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+
+  await page.goto(server.base + '/login.html');
+  assert.equal(await page.locator('#username').inputValue(), 'admin');
+  await page.locator('#password').fill('first-admin-pass');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.waitForURL(server.base + '/');
+
+  await page.goto(server.base + '/#/settings');
+  await page.locator('#teamCard').waitFor();
+  await page.locator('#accessText').filter({ hasText: 'Signed in as admin (Administrator)' }).waitFor();
+  await page.locator('#teamName').fill('edith');
+  await page.locator('#teamPass').fill('editor-pass-123');
+  await page.locator('#teamSaveBtn').click();
+  await page.locator('#teamBody tr', { hasText: 'edith' }).waitFor();
+  await page.locator('#auditBody tr', { hasText: 'user.created' }).waitFor();
+
+  const editor = await browser.newPage();
+  await editor.goto(server.base + '/login.html');
+  await editor.locator('#username').fill('edith');
+  await editor.locator('#password').fill('editor-pass-123');
+  await editor.getByRole('button', { name: 'Sign in' }).click();
+  await editor.waitForURL(server.base + '/');
+  await editor.goto(server.base + '/#/settings');
+  await editor.locator('#passwordForm').waitFor();
+  assert.equal(await editor.locator('#teamCard').isVisible(), false);
+  assert.equal(await editor.locator('#auditCard').isVisible(), false);
+});
+
+test('a segment combines saved lists and narrows them by tag', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-segment-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'data'));
+  await writeFile(join(dir, 'data', 'customers.csv'), 'email,name,tags\nann@example.test,Ann,vip\nbob@example.test,Bob,\ncy@example.test,Cy,press\n');
+  await writeFile(join(dir, 'data', 'event.csv'), 'email,name,tags\ncy@example.test,Cy,vip\ndee@example.test,Dee,vip;press\neve@example.test,Eve,\n');
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(server.base + '/#/recipients');
+
+  await page.getByRole('tab', { name: 'Saved list', exact: true }).click();
+  await page.locator('#csv').selectOption('data/customers.csv');
+  await page.locator('#rosterList').getByText('bob@example.test', { exact: true }).waitFor();
+  await page.locator('#segmentSummary').click();
+  await page.locator('#segmentLists').getByLabel('event.csv').check();
+  await page.locator('#rosterList').getByText('eve@example.test', { exact: true }).waitFor();
+  await page.locator('#segmentTags').getByLabel('vip').check();
+  await page.locator('#rosterList').getByText('dee@example.test', { exact: true }).waitFor();
+  await page.locator('#rosterList').getByText('eve@example.test', { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#rosterList').getByText('bob@example.test', { exact: true }).count(), 0);
+  assert.equal(await page.locator('#rosterSource').textContent(), 'customers.csv, event.csv');
+  assert.equal(await page.locator('#segmentSummary').textContent(), 'Segment: +1 more list, tagged vip');
 });

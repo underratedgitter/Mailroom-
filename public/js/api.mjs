@@ -107,6 +107,7 @@ export const state = {
   setup: { configured: false, configPath: '', authRequired: false },
   conn: 'idle', // idle | wait | ok | bad — outcome of the last connection check
   csvs: [],
+  segment: { lists: [], tags: [] }, // extra saved lists and tags narrowing the primary list
   templates: [],
   log: { path: '', entries: 0, campaigns: [] },
   campaigns: null,
@@ -143,6 +144,7 @@ export const state = {
   studioDirty: false,
   studioAssets: [],
   studioSeq: 0,
+  visualDoc: null, // the design open in the visual editor, or null
 
   sending: false,
   stream: null,
@@ -171,6 +173,7 @@ export const hooks = {
   loadRoster: async () => {},
   renderTemplateControls: () => {},
   loadStudioTemplate: async (_opts) => {},
+  syncVisualEditor: () => {},
   attachJob: (_jobId) => {},
 };
 
@@ -261,6 +264,11 @@ export function currentDelay() {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4000;
 }
 
+/** Which saved lists and tags the request addresses. */
+export function audience() {
+  return { csv: ui.csv.value, csvs: state.segment.lists, tags: state.segment.tags };
+}
+
 export function body(extra = {}) {
   const base = {
     html: ui.template.value,
@@ -271,7 +279,7 @@ export function body(extra = {}) {
   };
   return state.mode === 'paste'
     ? { ...base, raw: ui.pasteBox.value }
-    : { ...base, csv: ui.csv.value };
+    : { ...base, ...audience() };
 }
 
 export function formatWhen(iso) {

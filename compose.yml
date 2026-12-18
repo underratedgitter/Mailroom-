@@ -1,3 +1,7 @@
+# Fails fast, with this message, when no password is set; the app would refuse
+# to start anyway, and restart: unless-stopped would loop on it.
+x-password-check: "${MAILROOM_PASSWORD_HASH:-${MAILROOM_PASSWORD:-${GUI_PASSWORD:?Set MAILROOM_PASSWORD or MAILROOM_PASSWORD_HASH before starting Mailroom, e.g. MAILROOM_PASSWORD='choose-a-strong-password' docker compose up -d --build}}}"
+
 services:
   mailroom:
     build: .

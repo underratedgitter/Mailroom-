@@ -17,7 +17,9 @@ between you and your recipients.
 
 ## Requirements
 
-Mailroom **2.1.0** requires Node.js 20.6 or later, or Docker.
+Mailroom **2.1.0** requires Node.js 20.6 or later (`node -v` to check; the
+launcher stops with an explanation on an older one), or Docker. You also need
+SMTP details for a mailbox you own, such as a Gmail app password.
 
 ## Quick start
 
@@ -28,8 +30,12 @@ npm ci
 npx mailroom
 ```
 
-It prints `http://127.0.0.1:4173` and opens it. On first run Mailroom asks for
-your SMTP details, tests the connection, and saves them — no file editing.
+It prints `http://127.0.0.1:4173/`, whether SMTP is set up yet, and the next
+step, then opens the page. On first run Mailroom asks for your SMTP details,
+tests the connection, and saves them — no file editing. Then pick a template,
+add recipients, send yourself a test, and send. To check the setup without
+starting the server (storage, config, and whether the port is free), run
+`npx mailroom --doctor`. If the port is taken, use `--port 4300`.
 
 Global install:
 
@@ -105,7 +111,10 @@ Docker Compose publishes HTTP on `127.0.0.1` and checks `GET /api/ready`:
 MAILROOM_PASSWORD='choose-a-strong-password' docker compose up -d --build
 ```
 
-You can also supply `MAILROOM_PASSWORD_HASH`. For remote access, put a trusted
+You can also supply `MAILROOM_PASSWORD_HASH`. Without either, Compose stops
+immediately and says so, instead of starting a container that keeps restarting.
+Every `docker compose` command needs one of them set (a host `.env` file
+works), including `down` and `logs`. For remote access, put a trusted
 TLS reverse proxy in front of the loopback port and set `MAILROOM_TRUST_PROXY=1`
 (Compose passes it through; it defaults to `0`). Without it every visitor looks
 like the proxy, so one client's failed logins lock out everyone. Only enable it when a proxy you control always sets `X-Forwarded-For`.
@@ -126,8 +135,10 @@ npm start
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the GUI password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
-| `MAILROOM_PASSWORD` | unset | Plaintext GUI password; still supported, hashed in memory at login time |
+| `MAILROOM_PASSWORD_HASH` | unset | Salted scrypt hash of the first administrator's password (see below); preferred over `MAILROOM_PASSWORD` and wins if both are set |
+| `MAILROOM_PASSWORD` | unset | Plaintext password for the first administrator; still supported, hashed before it is stored |
+| `MAILROOM_USERS_FILE` | `users.json` next to the send log | Accounts (name, role, scrypt hash), written with mode 0600 |
+| `AUDIT_LOG` | `audit.jsonl` next to the send log | Audit log of who sent what and who changed accounts, written with mode 0600 |
 | `MAILROOM_SESSION_TTL_SECONDS` | `43200` (12 h) | How long a login lasts; the cookie and the server-side session both expire then |
 | `MAILROOM_TRUST_PROXY` | unset | Set to `1` behind a reverse proxy you control: honours `X-Forwarded-Proto` (Secure cookie, HSTS), `X-Forwarded-Host` and `X-Forwarded-For` (per-client login throttling; the last address in the header is used) |
 | `MAILROOM_TLS_CERT` | unset | Path to a PEM certificate (chain included if needed) |
@@ -168,6 +179,33 @@ constant time. A malformed hash stops startup rather than leaving the app open.
 (Mailroom prints a reminder at startup). To switch, generate a hash for the same
 passphrase, add `MAILROOM_PASSWORD_HASH=...` and delete the `MAILROOM_PASSWORD`
 line; the passphrase people type does not change.
+
+### Accounts and roles
+
+Mailroom has named accounts with two roles. **Administrators** manage settings,
+accounts and read the activity log. **Editors** prepare, preview, schedule and
+send campaigns. Accounts need `MAILROOM_PASSWORD_HASH` (or `MAILROOM_PASSWORD`)
+to be set, so the app is never open.
+
+**Upgrading:** on the first start the existing password becomes the account
+`admin`, stored as a scrypt hash in `users.json`. Sign in as `admin` with the
+same password (the username box on the sign-in page is prefilled; clients that
+send only a password are signed in as `admin`). From then on the variable is
+only used to seed an empty `users.json` and is ignored, so change passwords in
+Settings, not in the environment. Administrators add, edit and remove accounts
+in Settings, which also shows the activity log. Passwords are at least 10
+characters. Removing an account, resetting its password or changing your own
+ends its sessions. You cannot remove yourself or the last administrator.
+
+If every administrator is locked out, stop Mailroom, delete `users.json` and
+start again with `MAILROOM_PASSWORD_HASH` set: the password becomes `admin`
+again (other accounts are lost). A damaged `users.json` stops startup instead
+of guessing.
+
+The activity log (`audit.jsonl`, one JSON line per event) records the account,
+campaign, template, subject and counts for every send start and finish
+(including scheduled and test sends) and account changes. It holds no message
+bodies or passwords; test sends do list the address they went to.
 
 Set both TLS variables together; Mailroom refuses to start if only one is
 present or if either file cannot be read. When TLS is active the session cookie
@@ -244,6 +282,17 @@ folder: `package.json` `files` and `.dockerignore` leave out everything except
 `templates/example-*`, so they are never published or baked into an image. With
 Compose or `docker run`, mount your folder at `/app/templates` as shown above.
 
+**Visual editor** — in **More template options**, the **Visual editor** tab builds an
+email from blocks (heading, text, image, button, divider, two columns) without
+writing HTML. It saves table-based, inline-styled HTML that renders in Gmail and
+Outlook. Everything you type is escaped, links must be `https://`, `http://` or
+`mailto:`, and images are an uploaded `cid:` image or an `https://` address. An
+Unsubscribe link is always added below the footer text, and the email contains no
+tracking pixels or rewritten links. The design is stored in a comment in the
+template, so it reopens in the editor; the Template studio tab still shows and
+edits the raw HTML. HTML edited by hand is replaced only if you reopen the design
+and save it, and plain-HTML templates are untouched unless you start a design.
+
 **Recipients** — a saved `data/*.csv`, a CSV you upload, or addresses pasted straight in:
 
 ```
@@ -260,6 +309,44 @@ common aliases), and every other column as a `{{merge field}}` for the subject a
 template. The roster supports live search and server-side pagination for large
 lists, surfaces custom field values alongside `sent` and `suppressed` badges,
 and the Template page flags any `{{field}}` the list cannot fill.
+
+**Segments** — every saved list is a list, and nothing about existing files
+changes. To send to a segment, add a `tags` column (tags separated by `;`, `,`
+or `|`, case-insensitive) and open **Segment** under the list picker: tick more
+lists to combine them (an address on several lists is mailed once and keeps the
+tags from each) and tick tags to keep only recipients carrying at least one.
+Suppression, already-sent checks, the recipient limit and the fresh review
+apply to the segment exactly as to a single list. API clients send `csv` plus
+`csvs` (more saved list paths) and `tags`; the CLI repeats `--csv` and `--tag`.
+A `tags` column that held free text before is still a `{{tags}}` merge field.
+
+**Signup form** — off until you set `MAILROOM_SIGNUP_LIST` (a file name such as
+`subscribers.csv`, kept in `data/`) and `MAILROOM_PUBLIC_URL`. Then
+`https://your-host/subscribe` serves a form, and any page can post to it:
+
+```html
+<form method="POST" action="https://your-host/subscribe">
+  <input type="email" name="email" required>
+  <input type="text" name="name" placeholder="Name (optional)">
+  <input type="text" name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+  <button type="submit">Subscribe</button>
+</form>
+```
+
+Signup is double opt-in. The form emails a link through your SMTP account (valid
+24 hours, signed with the unsubscribe secret), and the address joins the list
+only when its owner opens the link and presses **Confirm**, so mail scanners
+that open links cannot subscribe anyone. Suppressed addresses are checked again
+at that moment and never added. The reply is the same whether the address is
+new, already listed or suppressed, and the mail is sent after replying, so the
+form cannot be used to find out who is on the list. Submissions are limited
+(5 per client per 10 minutes, 200 confirmation mails an hour in all, 2 an hour
+to any one inbox, counting `+tag` and Gmail dot variants as one). These
+confirmation mails go through your SMTP account but are not counted by
+`MAX_PER_HOUR` and the other sending limits. Behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
+the real client. New lists get `email,name,subscribed` columns, the last one
+recording when consent was confirmed; an existing comma separated list keeps
+its own columns. Nothing in these pages tracks visitors.
 
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and
@@ -299,6 +386,28 @@ was down, anything more than 30 minutes late is parked as **missed** in the
 queue rather than going out stale, and you decide what to do with it. If the
 process dies mid-send, that entry is put back in line on the next start. Only
 one campaign runs at a time, so a scheduled send waits for any manual run to finish.
+
+## Desktop app (macOS and Windows)
+
+`desktop/` packages Mailroom as an installable app so a non-technical user needs neither Node nor Docker. It is Electron: the same server runs inside the app, bound to `127.0.0.1` only, and the window shows it. Your workspace (settings, templates, lists, send log) lives in the app's user-data folder (`~/Library/Application Support/Mailroom/workspace` on macOS, `%APPDATA%\Mailroom\workspace` on Windows), seeded once with the example template and example list. Scheduled sends only run while the app is open; closing the window quits it, after the message in flight finishes.
+
+Build an unsigned installer on the matching OS:
+
+```bash
+cd desktop
+npm ci
+npm run dist:mac   # dist/*.dmg (x64 and arm64)
+npm run dist:win   # dist/*.exe
+```
+
+The "Desktop app" workflow does the same on GitHub-hosted macOS and Windows runners and keeps the unsigned installers as workflow artifacts. It uses no secrets. `desktop/` has its own `package.json`, so the Electron download does not affect the main package, its audit or the Docker image.
+
+Unsigned builds work but show an operating-system warning. macOS: right-click the app and choose Open; if it says the app is damaged, run `xattr -cr /Applications/Mailroom.app`. Windows: SmartScreen shows "unknown publisher"; choose More info, then Run anyway.
+
+To ship a build without those warnings you must supply, at release time (never commit them):
+
+- macOS: an Apple Developer Program membership, a "Developer ID Application" certificate exported as `.p12` (`CSC_LINK`, `CSC_KEY_PASSWORD`), and notarization credentials (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`). Remove `"identity": null` from `desktop/package.json` and set `mac.notarize` to `true`.
+- Windows: a code-signing certificate (`.pfx` via `CSC_LINK` and `CSC_KEY_PASSWORD`, or an EV or cloud-HSM certificate and the matching electron-builder signing options). SmartScreen reputation still builds over time unless the certificate is EV.
 
 ## Command line
 
@@ -351,6 +460,37 @@ browser, where the queue and its history can be seen.
   settles at roughly 170 MB RSS after a few thousand large messages (it does
   not keep growing). Reloading the log at start is linear in its size.
 
+### Sending through Amazon SES
+
+For lists beyond what a mailbox allows, Mailroom can send through the Amazon SES
+API instead of SMTP. It is off until you choose it: set
+`MAILROOM_SEND_PROVIDER=ses` together with `SES_REGION` (for example
+`eu-west-1`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (plus
+`AWS_SESSION_TOKEN` for temporary credentials). Everything else behaves as
+before: the rate ceilings, suppression, `List-Unsubscribe`, resume and the send
+log. No AWS SDK is installed; requests are signed by Mailroom itself.
+
+What you need on the AWS side (Mailroom cannot do these for you):
+
+1. An AWS account with SES set up in one region, the sender domain or address
+   verified there (SES stays in its sandbox until AWS grants production access).
+2. An IAM user whose only permissions are `ses:SendEmail` and
+   `ses:GetAccount`. Put its keys in the environment, never in a list or
+   template.
+3. For bounces and complaints, an SNS topic that SES publishes to (a
+   configuration set with an event destination, named in `SES_CONFIGURATION_SET`,
+   or notifications on the verified identity). Subscribe an HTTPS endpoint
+   `https://mailroom:<MAILROOM_WEBHOOK_SECRET>@your-host/api/webhooks/bounces`;
+   Mailroom confirms the subscription itself, only for an `https`
+   `sns.<region>.amazonaws.com` address. Permanent bounces and complaints then
+   land in the suppression list; transient bounces are only counted. Mailroom
+   authenticates SNS by that shared secret and does not verify SNS's own
+   message signature, so serve the endpoint over HTTPS and keep the secret long.
+
+Addresses SES refuses because they are on its own suppression list are added to
+yours. `SES_ENDPOINT` overrides the API address (a VPC endpoint, or a local
+fake while testing; plain `http` is accepted only for `localhost`).
+
 ## Deliverability and compliance
 
 What Mailroom does on every message, from the CLI, the browser and scheduled
@@ -396,10 +536,11 @@ sends alike:
   Mailroom events and direct Postmark, Resend, Amazon SES and SendGrid event
   payloads.
   Use a logged-in admin session or configure `MAILROOM_WEBHOOK_SECRET` and
-  send `Authorization: Bearer <secret>` or
-  `X-Mailroom-Signature: sha256=<hmac-hex>`. A provider integration can use a
-  forwarding service to unwrap any outer envelope and add Mailroom's
-  credentials. Confirmed permanent bounces and complaints are added to
+  send `Authorization: Bearer <secret>`, HTTP Basic with the secret as the
+  password (what Amazon SNS sends for a `https://user:secret@host/...` URL), or
+  `X-Mailroom-Signature: sha256=<hmac-hex>`. Amazon SNS envelopes around SES
+  events are unwrapped; for other providers a forwarding service can unwrap the
+  outer envelope and add Mailroom's credentials. Confirmed permanent bounces and complaints are added to
   suppression. The response counts transient bounces in `ignoredSoft` and
   events that cannot be classified or applied in `ignoredUnknown`.
 - **Sender DNS pre-flight.** Settings checks MX, SPF (including the RFC 7208
@@ -429,10 +570,16 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `UNSUBSCRIBE_MAILTO` | Reply-To, else From | Mailbox that receives "unsubscribe" mail |
 | `UNSUBSCRIBE_URL` | unset | External `https://` one-click endpoint you host; `{email}` is replaced (overrides `MAILROOM_PUBLIC_URL`) |
 | `MAILROOM_PUBLIC_URL` | unset | Public `https://` origin of this Mailroom server for signed one-click `/unsubscribe` links (works without logging in) |
+| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` |
 | `MAILROOM_UNSUBSCRIBE_SECRET` | generated in `logs/.unsubscribe-secret` | Explicit HMAC secret for signing `/unsubscribe` tokens across CLI and server restarts |
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |
-| `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
+| `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / Basic-password / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
+| `MAILROOM_SEND_PROVIDER` | `smtp` | `ses` sends through the Amazon SES API instead of SMTP (see [Sending through Amazon SES](#sending-through-amazon-ses)) |
+| `SES_REGION` (or `AWS_REGION`) | unset | SES region, such as `eu-west-1`; required with `ses` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | unset | IAM credentials for SES; the first two are required with `ses` |
+| `SES_CONFIGURATION_SET` | unset | SES configuration set attached to every message (for event publishing) |
+| `SES_ENDPOINT` | `https://email.<region>.amazonaws.com` | Override the SES API address (`https`, or `http` for localhost) |
 | `DKIM_SELECTOR` | unset | Default DKIM selector tested by DNS pre-flight checks when none is entered |
 | `SUPPRESSION_FILE` | `data/suppressed.csv` under the state directory | Suppression list location shared by the CLI and browser unless overridden (CLI: `--suppression-file`) |
 | `SCHEDULE_FILE` | `logs/schedule.json` | Scheduled campaign queue file location |
@@ -591,9 +738,9 @@ Supported SMTP environment variables:
   `MAILROOM_PASSWORD_HASH` or `MAILROOM_PASSWORD` along with either `MAILROOM_TLS_CERT` + `MAILROOM_TLS_KEY`
   or an explicit `MAILROOM_ALLOW_INSECURE=1` for a trusted TLS proxy; otherwise
   startup is refused before the port opens.
-- The GUI password is never compared in plaintext: it is checked as a salted
-  scrypt hash (`MAILROOM_PASSWORD_HASH`, or `MAILROOM_PASSWORD` hashed in memory)
-  with a constant-time comparison, and login attempts are throttled: 8 failures a
+- Passwords are never compared in plaintext: each account is checked against its
+  salted scrypt hash in `users.json` with a constant-time comparison (an unknown
+  username costs the same time as a wrong password), and login attempts are throttled: 8 failures a
   minute per client address, and 60 across all addresses (during which even a
   correct password waits). Behind a reverse proxy, set `MAILROOM_TRUST_PROXY=1`
   so the per-client limit sees the real address instead of the proxy's.

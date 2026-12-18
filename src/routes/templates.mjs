@@ -12,9 +12,6 @@ const DOT_SEGMENT_RE = /(^|[\\/])\.\.([\\/]|$)/;
 const BUNDLED_TEMPLATES = new Set([
   'example-newsletter.html',
   'example-announcement.html',
-  'bcci-connect.html',
-  'bcci-connect-v2.html',
-  'bcci-membership.html',
 ]);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 /** @type {Record<string, 'png' | 'jpeg' | 'gif' | 'webp'>} */

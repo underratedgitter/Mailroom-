@@ -8,7 +8,7 @@ import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const roles = (columns) => Object.fromEntries(columns.map((c) => [c.name, c.role]));
 
 test('the roster and the preview say how each CSV column is used', async (t) => {
@@ -202,7 +202,7 @@ test('template studio creates, reads, saves, uploads/deletes assets, duplicates,
   const bundled = await get(server.base, '/api/templates/read?path=' + encodeURIComponent(TEMPLATE));
   assert.equal(bundled.status, 200);
   assert.match(bundled.data.html, /<html/i);
-  assert.ok(bundled.data.assets.length > 0);
+  assert.deepEqual(bundled.data.assets, []);
 
   // Create new template.
   const created = await post(server.base, '/api/templates/save', {

@@ -1,5 +1,6 @@
 import {
   api,
+  audience,
   baseName,
   confirmDialog,
   currentLimit,
@@ -25,6 +26,52 @@ export function describeCsv() {
   const c = state.csvs.find((x) => x.path === ui.csv.value);
   setText(ui.csvHint, c?.error || '');
   ui.deleteCsvBtn.disabled = !ui.csv.value;
+  renderSegment();
+}
+
+/** A checkbox for each choice; ticking one changes who the campaign addresses. */
+function renderChoices(parent, choices, selected, onChange) {
+  reconcile(parent, choices, (c) => c.value, (c) => h('label', { class: 'checkbox' },
+    h('input', { type: 'checkbox', value: c.value, onchange: (event) => onChange(c.value, event.target.checked) }),
+    h('span')), (node, c) => {
+    node.querySelector('input').checked = selected.includes(c.value);
+    setText(node.querySelector('span'), c.label);
+  });
+}
+
+function toggle(list, value, on) {
+  return on ? [...new Set([...list, value])] : list.filter((item) => item !== value);
+}
+
+/** The segment picker: other saved lists, and the tags found on the chosen lists. */
+export function renderSegment() {
+  const usable = state.csvs.filter((c) => !c.error);
+  const others = usable.filter((c) => c.path !== ui.csv.value);
+  state.segment.lists = state.segment.lists.filter((path) => others.some((c) => c.path === path));
+  const chosen = usable.filter((c) => c.path === ui.csv.value || state.segment.lists.includes(c.path));
+  const tags = [...new Set(chosen.flatMap((c) => c.tags.map((t) => t.tag)))].sort();
+  state.segment.tags = state.segment.tags.filter((tag) => tags.includes(tag));
+
+  setHidden(ui.segment, !ui.csv.value);
+  setHidden(ui.segmentListsField, !others.length);
+  const change = () => {
+    state.rosterPage.offset = 0;
+    renderSegment();
+    refreshPreview({ resetIndex: true });
+    loadRoster();
+  };
+  renderChoices(ui.segmentLists, others.map((c) => ({ value: c.path, label: c.name })), state.segment.lists, (path, on) => {
+    state.segment.lists = toggle(state.segment.lists, path, on);
+    change();
+  });
+  renderChoices(ui.segmentTags, tags.map((tag) => ({ value: tag, label: tag })), state.segment.tags, (tag, on) => {
+    state.segment.tags = toggle(state.segment.tags, tag, on);
+    change();
+  });
+  const parts = [];
+  if (state.segment.lists.length) parts.push('+' + plural(state.segment.lists.length, 'more list'));
+  if (state.segment.tags.length) parts.push('tagged ' + state.segment.tags.join(', '));
+  setText(ui.segmentSummary, parts.length ? 'Segment: ' + parts.join(', ') : 'Segment');
 }
 
 async function deleteCsv() {
@@ -96,7 +143,7 @@ export async function loadRoster() {
   const seq = ++state.rosterSeq;
   try {
     const data = await api('/api/roster', {
-      csv: ui.csv.value,
+      ...audience(),
       campaign: ui.campaign.value.trim(),
       limit: currentLimit(),
       q: state.rosterPage.q,
@@ -189,7 +236,7 @@ function renderRoster() {
   const selectable = key !== 'upload';
 
   const sources = {
-    saved: baseName(data?.path || ui.csv.value || 'No list selected'),
+    saved: (data?.path || ui.csv.value || 'No list selected').split(', ').map(baseName).join(', '),
     paste: 'Pasted list, not saved',
     upload: state.upload ? state.upload.name + ' (not saved yet)' : 'No file chosen',
   };
@@ -260,6 +307,8 @@ function renderRoster() {
     setText(ui.rosterEmptyTitle, error ? 'Could not read this list' : titles[key]);
     setText(ui.rosterEmptyText, error || texts[key]);
   }
+  // First run: nothing saved yet and nothing to show, so offer the sample list.
+  setHidden(ui.exampleCsvBtn, !empty || Boolean(error) || state.csvs.length > 0);
 
   renderColumns(data ? data.columns || [] : []);
   markRosterCurrent();
@@ -293,11 +342,11 @@ export function markRosterCurrent() {
 }
 
 // Saving a pasted or uploaded list makes it a saved list and selects it.
-async function saveList({ text, name, format, button, label }) {
+async function saveList({ text, name, format, button, label, endpoint = '/api/recipients' }) {
   button.disabled = true;
   button.textContent = 'Saving…';
   try {
-    const data = await api('/api/recipients', { text, name, format });
+    const data = await api(endpoint, { text, name, format });
     await hooks.loadState();
     if (state.csvs.some((c) => c.path === data.path)) {
       ui.csv.value = data.path;
@@ -468,6 +517,10 @@ export function initRecipients() {
     reloadActiveRoster();
   });
   ui.saveCsvBtn.addEventListener('click', savePastedList);
+  ui.exampleCsvBtn.addEventListener('click', async () => {
+    const added = await saveList({ endpoint: '/api/csv/example', button: ui.exampleCsvBtn, label: 'Try the two-address example list' });
+    if (added) setTab('saved');
+  });
   ui.deleteCsvBtn.addEventListener('click', deleteCsv);
   ui.limit.addEventListener('input', debounce(() => {
     refreshPreview({ resetIndex: true });

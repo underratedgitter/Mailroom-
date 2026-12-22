@@ -568,7 +568,7 @@ test('a full mailbox is retried after the rest of the list', async () => {
   const { summary, calls, events, log } = await runReplies(
     ['full@a.co', 'b@b.co'],
     (to, attempt) => (to === 'full@a.co' && attempt < 3 ? smtpReply('452-4.2.2 The recipient is out of storage') : accepted),
-    { mailboxFullDelays: [40, 40] },
+    { mailboxFullDelays: [1000, 100] },
   );
   assert.deepEqual(calls, ['full@a.co', 'b@b.co', 'full@a.co', 'full@a.co']);
   assert.deepEqual([summary.sent, summary.failed, summary.remaining], [2, 0, 0]);

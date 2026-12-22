@@ -15,6 +15,8 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   const browser = await firefox.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
+  // Report the stalled action before the test runner cancels the entire flow.
+  page.setDefaultTimeout(15_000);
   await page.goto(server.base);
   // Without SMTP settings the flow opens on the mailbox step; this test is about the editor.
   await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
@@ -26,8 +28,11 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
   await page.getByText('More template options', { exact: true }).click();
   await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
+  await page.locator('#studioFile').filter({ hasText: 'templates/editor.html' }).waitFor();
+  assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Original</p>');
   await page.locator('#studioHtml').fill('<p>Unsaved edit</p>');
   await page.locator('#assetInput').setInputFiles({ name: 'badge.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aXcAAAAASUVORK5CYII=', 'base64') });
+  await page.locator('#studioStatus').filter({ hasText: 'Image uploaded. Unsaved changes.' }).waitFor();
   await page.locator('#assetList').getByText('badge.png', { exact: true }).waitFor();
   assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Unsaved edit</p>');
   await page.getByRole('tab', { name: 'Message', exact: true }).click();

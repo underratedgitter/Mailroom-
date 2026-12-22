@@ -9,6 +9,10 @@ updates:
       # .github/workflows/tests.yml include Node 20; newer majors expose APIs missing at runtime.
       - dependency-name: "@types/node"
         versions: [">=21.0.0"]
+  - package-ecosystem: "npm"
+    directory: "/desktop"
+    schedule:
+      interval: "weekly"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

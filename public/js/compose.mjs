@@ -149,7 +149,6 @@ export async function refreshPreview({ resetIndex = false } = {}) {
 
 function applyPreview(data) {
   state.index = data.index;
-  state.total = data.total;
   state.lastPreview = data;
   state.previewError = '';
   state.columns = data.columns || state.columns;

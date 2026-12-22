@@ -231,7 +231,6 @@ async function checkDns() {
       from: ui.setFrom.value.trim(),
       selector: ui.dnsSelector.value.trim(),
     });
-    state.dns = report;
     setText(ui.dnsStatus, report.summary || 'DNS check complete.');
     setClass(ui.dnsStatus, 'is-ok', Boolean(report.ok));
     setClass(ui.dnsStatus, 'is-bad', !report.ok);

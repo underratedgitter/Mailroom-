@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.2.0 (2026-12-18)
 
+- SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.
+- Reconnecting to a running campaign replays the progress ledger once, so sent, failed, skipped and uncertain counts no longer double.
+- The README reflects the visual editor and no longer describes the template editor as raw HTML only.
 - Amazon SES API sending: `MAILROOM_SEND_PROVIDER=ses` (with `SES_REGION` and AWS keys) sends through SES instead of SMTP, for lists beyond what a mailbox allows. Off by default; SMTP is unchanged. SES bounces and complaints arriving through an SNS topic now feed the suppression list: the bounce webhook unwraps SNS envelopes, accepts HTTP Basic auth, and confirms SNS subscriptions at `https` SNS addresses only.
 - Signup form: set `MAILROOM_SIGNUP_LIST` and `/subscribe` serves an embeddable form with double opt-in. A signed, 24-hour link is emailed; confirming adds the address to the list unless it is suppressed. The reply never reveals whether an address is already known, and submissions are rate limited. Off by default.
 - Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.

@@ -1,8 +1,17 @@
 {
   "name": "mailroom",
-  "version": "2.1.0",
-  "description": "Self-hosted bulk mail sender for your own SMTP account",
+  "version": "2.2.0",
+  "description": "Self-hosted newsletter sender for your own SMTP account or Amazon SES",
   "license": "MIT",
+  "keywords": ["newsletter", "email", "smtp", "mailing-list", "self-hosted", "amazon-ses"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/underratedgitter/Mailroom-.git"
+  },
+  "homepage": "https://github.com/underratedgitter/Mailroom-#readme",
+  "bugs": {
+    "url": "https://github.com/underratedgitter/Mailroom-/issues"
+  },
   "type": "module",
   "bin": {
     "mailroom": "bin/mailroom.mjs"

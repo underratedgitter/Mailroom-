@@ -758,6 +758,21 @@
           <h2 class="card__title">Connect mailbox</h2>
 
           <div class="field">
+            <label for="setProvider">Mail provider</label>
+            <select id="setProvider" aria-describedby="setProviderHint">
+              <option value="gmail">Gmail / Google Workspace</option>
+              <option value="microsoft">Microsoft 365 / Outlook</option>
+              <option value="fastmail">Fastmail</option>
+              <option value="postmark">Postmark</option>
+              <option value="sendgrid">SendGrid</option>
+              <option value="mailgun">Mailgun</option>
+              <option value="ses">Amazon SES (SMTP)</option>
+              <option value="custom">Custom SMTP server</option>
+            </select>
+            <p class="hint" id="setProviderHint"></p>
+          </div>
+
+          <div class="field">
             <label for="setUser">Mailbox address</label>
             <input id="setUser" type="text" inputmode="email" spellcheck="false" placeholder="you@yourdomain.com" autocomplete="off" aria-describedby="setUserHint">
             <p class="hint" id="setUserHint">Use your mailbox address or SMTP username. Leave blank for a local relay.</p>

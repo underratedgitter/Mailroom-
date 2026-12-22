@@ -17,7 +17,7 @@ between you and your recipients.
 
 ## Requirements
 
-Mailroom **2.2.0** requires Node.js 20.6 or later (`node -v` to check; the
+Mailroom **2.2.0** requires Node.js 22 or later (`node -v` to check; the
 launcher stops with an explanation on an older one), or Docker. You also need
 SMTP details for a mailbox you own, such as a Gmail app password.
 
@@ -779,7 +779,7 @@ npm run lint        # ESLint check across all source and test files
 ```
 
 GitHub Actions runs syntax checks, type checking, lint, a runtime dependency
-audit and tests on Node 20, 22 and 24. The Node 24 job also checks a clean npm
+audit and tests on Node 22 and 24. The Node 24 job also checks a clean npm
 package install, validates the Compose configuration and starts the service to
 verify readiness.
 

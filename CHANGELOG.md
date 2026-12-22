@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Node.js 22 or later is required. Node.js 20 reached end of life in April 2026.
+
 ## 2.2.0 (2026-12-18)
 
 - SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.

@@ -43,7 +43,7 @@ test('starting the server directly also refuses an old Node.js', () => {
       env: { PATH: process.env.PATH, MAILROOM_STATE_DIR: join(dir, 'state'), MAILROOM_CONFIG: join(dir, 'none.env'), GUI_PORT: '0' },
     });
     assert.equal(res.status, 1, res.stdout + res.stderr);
-    assert.match(res.stderr, /needs Node\.js 20\.6 or later, but this is Node\.js 18\.20\.4/);
+    assert.match(res.stderr, /needs Node\.js 22 or later, but this is Node\.js 18\.20\.4/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

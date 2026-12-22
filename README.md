@@ -17,7 +17,7 @@ between you and your recipients.
 
 ## Requirements
 
-Mailroom **2.1.0** requires Node.js 20.6 or later (`node -v` to check; the
+Mailroom **2.2.0** requires Node.js 20.6 or later (`node -v` to check; the
 launcher stops with an explanation on an older one), or Docker. You also need
 SMTP details for a mailbox you own, such as a Gmail app password.
 
@@ -257,9 +257,12 @@ phone-sized screen. DNS checks cannot guarantee inbox
 placement or verify that the SMTP provider signs the actual message; send a test
 and inspect its authentication results with the receiving provider.
 
-**Settings** — enter your mailbox and SMTP password, then select **Test and
-save**. Gmail is prefilled. For other providers or local relays, expand
-**SMTP server and security** to set the host, port and connection mode. The
+**Settings** — choose a mail provider preset (Gmail / Google Workspace,
+Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun, Amazon SES
+SMTP, or Custom), enter your mailbox and SMTP password, then select **Test and
+save**. A preset fills the host, port and connection mode and shows
+provider-specific credential hints; for a local relay or other server, choose
+**Custom** and expand **SMTP server and security** to set them yourself. The
 form selects implicit TLS for port 465 and STARTTLS for ports 587 and 25.
 Expand **Delivery options** for the optional settings (Reply-To `EMAIL_REPLY_TO`, external unsubscribe link
 `UNSUBSCRIBE_URL` with `{email}` replaced, public unsubscribe base URL
@@ -798,7 +801,7 @@ leaves the machine.
   configured, and bounce/complaint webhooks update `data/suppressed.csv` via
   `POST /api/webhooks/bounces`; `mailto:` opt-outs must still be added manually.
   For large, multi-tenant, or dedicated bulk IP setups, use an ESP.
-- Templates are edited as raw HTML and inline `cid:` images (PNG, JPG, GIF, or
-  WEBP up to 5 MB) in the Compose **Template studio** tab rather than a
-  drag-and-drop visual designer; bundled templates are read-only (duplicate one
-  to edit a copy).
+- Templates are edited in the **Visual editor** (blocks) or as raw HTML with
+  inline `cid:` images (PNG, JPG, GIF, or WEBP up to 5 MB) in the Compose
+  **Template studio** tab; there is no freeform drag-and-drop canvas, and
+  bundled templates are read-only (duplicate one to edit a copy).

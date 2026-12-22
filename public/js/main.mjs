@@ -179,15 +179,11 @@ function applyState(data) {
   if (sig === state.stateSig) return;
   state.stateSig = sig;
 
-  state.version = data.app?.version || '';
-  state.platform = data.platform || '';
   state.smtp = data.smtp;
   state.setup = data.setup || state.setup;
   state.csvs = data.csvs;
   state.templates = data.templates;
   state.log = data.log;
-  state.suppression = data.suppression;
-  state.defaults = data.defaults;
 
   const localRelay = data.smtp.host === '127.0.0.1' || data.smtp.host === 'localhost';
   const transport = data.smtp.secure ? 'SSL' : localRelay ? 'plain' : 'STARTTLS';

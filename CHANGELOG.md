@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.0 (2026-12-18)
+
+- SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.
+- Reconnecting to a running campaign replays the progress ledger once, so sent, failed, skipped and uncertain counts no longer double.
+- The README reflects the visual editor and no longer describes the template editor as raw HTML only.
+- Amazon SES API sending: `MAILROOM_SEND_PROVIDER=ses` (with `SES_REGION` and AWS keys) sends through SES instead of SMTP, for lists beyond what a mailbox allows. Off by default; SMTP is unchanged. SES bounces and complaints arriving through an SNS topic now feed the suppression list: the bounce webhook unwraps SNS envelopes, accepts HTTP Basic auth, and confirms SNS subscriptions at `https` SNS addresses only.
+- Signup form: set `MAILROOM_SIGNUP_LIST` and `/subscribe` serves an embeddable form with double opt-in. A signed, 24-hour link is emailed; confirming adds the address to the list unless it is suppressed. The reply never reveals whether an address is already known, and submissions are rate limited. Off by default.
+- Segments: combine several saved lists and keep only recipients with a chosen tag (a `tags` column), in the browser, the API (`csvs`, `tags`) and the CLI (repeated `--csv`, `--tag`). Existing single-list files work unchanged.
+- A desktop app (`desktop/`, Electron) packages Mailroom as a macOS `.dmg` and a Windows installer, so no Node or Docker is needed. A new workflow builds unsigned installers as artifacts; signing and notarization steps are documented in the README.
+- A visual editor in Compose builds emails from heading, text, image, button, divider and column blocks and saves email-safe, table-based HTML with no tracking. The raw HTML Template studio is unchanged.
+- Team accounts with administrator and editor roles replace the single shared password. The existing `MAILROOM_PASSWORD` or `MAILROOM_PASSWORD_HASH` becomes the first administrator, `admin`, on the first start; sign-in without a username still works as `admin`. Administrators manage accounts and settings; editors send. Settings shows the team, a change-password form and an activity log.
+- An audit log (`audit.jsonl`) records who started and finished each send, including scheduled and test sends, and account changes.
+- The repository ships only the generic example templates. Client-specific templates and their images are removed. Copy any you still use into your `templates/` folder.
+- The launcher stops with a clear message on Node.js older than 20.6, and its startup banner says whether SMTP is set up and what to do next.
+- `npm start` and `node src/gui.mjs` give the same clear message on Node.js older than 20.6.
+- `docker compose up` stops with a clear message when no password is set, instead of restarting in a loop.
+- A first-run Recipients page offers a two-address example list (`data/recipients.example.csv`, now included in the npm package and Docker image).
+- `mailroom --doctor` reports whether the port is free and names the next step.
+- The refusal to bind beyond loopback without a password shows how to create a hash.
+
 ## 2.1.0 (2026-11-29)
 
 - Immediate campaigns require a fresh one-use review of the draft, sender and eligible recipients.

@@ -149,7 +149,6 @@ export async function refreshPreview({ resetIndex = false } = {}) {
 
 function applyPreview(data) {
   state.index = data.index;
-  state.total = data.total;
   state.lastPreview = data;
   state.previewError = '';
   state.columns = data.columns || state.columns;
@@ -191,7 +190,7 @@ export function initCompose() {
     state.studioDirty = false;
     describeTemplate();
     refreshPreview({ resetIndex: true });
-    if (state.composeTab === 'studio') hooks.loadStudioTemplate({ force: true });
+    if (state.composeTab !== 'message') hooks.loadStudioTemplate({ force: true });
   });
   const refreshForSubject = debounce(() => {
     store.set('subject', ui.subject.value);

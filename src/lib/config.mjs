@@ -30,8 +30,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
 
-const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE'];
-
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
 /** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
@@ -229,6 +227,24 @@ function wholeProblem(env, name, min) {
 }
 
 /**
+ * Signups are off unless a list is named; the list lives in data/ and the
+ * confirmation links need a public address to point at.
+ * @param {ConfigValues} env
+ * @returns {string | null}
+ */
+function signupProblem(env) {
+  const list = String(env.MAILROOM_SIGNUP_LIST ?? '').trim();
+  if (!list) return null;
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.csv$/i.test(list)) {
+    return `MAILROOM_SIGNUP_LIST must be a plain .csv file name such as subscribers.csv (the file lives in data/), got "${list}"`;
+  }
+  if (!String(env.MAILROOM_PUBLIC_URL ?? '').trim()) {
+    return 'MAILROOM_SIGNUP_LIST needs MAILROOM_PUBLIC_URL: confirmation links point at it';
+  }
+  return null;
+}
+
+/**
  * Problems with the SMTP variables alone (what the CLI needs).
  * @param {ConfigValues} [env]
  * @returns {string[]}
@@ -240,7 +256,35 @@ export function smtpProblems(env = process.env) {
   if (secure !== undefined && secure !== '' && secure !== 'true' && secure !== 'false') {
     problems.push(`SMTP_SECURE must be "true" or "false", got "${secure}"`);
   }
+  problems.push(sesProblem(env));
   return problems.filter(isProblem);
+}
+
+/**
+ * MAILROOM_SEND_PROVIDER must name a provider this build has, and SES_REGION
+ * and SES_ENDPOINT must be usable. Credentials are not required here: a
+ * provider that is selected but not configured simply cannot send yet.
+ * @param {ConfigValues} env
+ * @returns {string | null}
+ */
+function sesProblem(env) {
+  const provider = (env.MAILROOM_SEND_PROVIDER || '').trim().toLowerCase();
+  if (provider && provider !== 'smtp' && provider !== 'ses') {
+    return `MAILROOM_SEND_PROVIDER must be "smtp" or "ses", got "${env.MAILROOM_SEND_PROVIDER}"`;
+  }
+  if (provider !== 'ses') return null;
+  const region = (env.SES_REGION || env.AWS_REGION || '').trim();
+  if (region && !/^[a-z]{2}(?:-[a-z]+)+-\d$/.test(region)) {
+    return `SES_REGION must look like eu-west-1, got "${region}"`;
+  }
+  const endpoint = (env.SES_ENDPOINT || '').trim();
+  if (!endpoint) return null;
+  try {
+    const url = new URL(endpoint);
+    const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && local)) return null;
+  } catch { /* reported below */ }
+  return 'SES_ENDPOINT must be an https URL (http is only allowed for localhost)';
 }
 
 /**
@@ -299,6 +343,7 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
     wholeProblem(env, 'SCHEDULER_INTERVAL_MS', 1),
     wholeProblem(env, 'SEND_LOG_MAX_BYTES', 0),
     wholeProblem(env, 'SEND_LOG_KEEP', 1),
+    signupProblem(env),
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
   for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));
@@ -315,5 +360,3 @@ export function assertConfig(env = process.env, options = {}) {
   if (!problems.length) return;
   throw new Error(`Invalid configuration:\n    - ${problems.join('\n    - ')}`);
 }
-
-export { KEYS };

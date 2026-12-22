@@ -8,8 +8,10 @@ npm-debug.log*
 *.log
 logs
 data/*.csv
+!data/recipients.example.csv
 data/.mailroom-test-*
 test
+desktop
 coverage
 .claude
 .github

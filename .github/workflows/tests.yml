@@ -77,6 +77,8 @@ jobs:
 
       - name: Stop Compose smoke test
         if: always() && matrix.node-version == '24'
+        env:
+          MAILROOM_PASSWORD: ci-smoke-test-password
         run: docker compose --env-file /dev/null down --volumes
 
   browser:

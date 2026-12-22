@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { CSV, startServer, post, get, wait, reviewedSend } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 test('a fresh install reports itself unconfigured', async (t) => {
@@ -232,6 +232,19 @@ test('setup saves SMTP settings, then preview, roster and send work', async (t) 
   const server = await startServer();
   t.after(async () => { await server.stop(); await sink.close(); });
   const base = server.base;
+  const stem = `server-inline-${process.pid}`;
+  t.after(() => {
+    rmSync(join(ROOT, `templates/${stem}.html`), { force: true });
+    rmSync(join(ROOT, `templates/${stem}-assets`), { recursive: true, force: true });
+  });
+
+  // A template with three inline images, so the multipart/related path is exercised.
+  const html = '<p>Hi {{name}}</p><img src="cid:a"><img src="cid:b"><img src="cid:c"><a href="{{unsubscribe_url}}">u</a>';
+  const template = (await post(base, '/api/templates/save', { name: stem, html })).data.path;
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64');
+  for (const filename of ['a.png', 'b.png', 'c.png']) {
+    assert.equal((await post(base, '/api/templates/assets', { template, filename, dataBase64: png })).status, 201);
+  }
 
   // A bad host must not be saved.
   const failed = await post(base, '/api/settings', {
@@ -260,7 +273,7 @@ test('setup saves SMTP settings, then preview, roster and send work', async (t) 
   assert.equal(state.data.setup.configured, true);
   assert.equal(state.data.smtp.passwordSet, true);
 
-  const preview = await post(base, '/api/preview', { csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}' });
+  const preview = await post(base, '/api/preview', { csv: CSV, html: template, subject: 'Hi {{name}}' });
   assert.equal(preview.status, 200);
   assert.equal(preview.data.total, 4);
   assert.equal(preview.data.inline, 3);
@@ -271,15 +284,15 @@ test('setup saves SMTP settings, then preview, roster and send work', async (t) 
   assert.equal(roster.data.recipients.length, 4);
   assert.ok(roster.data.recipients.every((r) => typeof r.sent === 'boolean'));
 
-  const unconfirmed = await post(base, '/api/send', { csv: CSV, html: TEMPLATE, subject: 'x' });
+  const unconfirmed = await post(base, '/api/send', { csv: CSV, html: template, subject: 'x' });
   assert.equal(unconfirmed.status, 400);
 
-  const concurrentDraft = { csv: CSV, html: TEMPLATE, subject: 'again', delay: 0 };
+  const concurrentDraft = { csv: CSV, html: template, subject: 'again', delay: 0 };
   const concurrentReview = await post(base, '/api/preview', { ...concurrentDraft, review: true });
   assert.equal(concurrentReview.status, 200);
   assert.ok(concurrentReview.data.reviewId);
   const started = await reviewedSend(base, {
-    csv: CSV, html: TEMPLATE, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0,
+    csv: CSV, html: template, subject: 'Hi {{name}}', campaign: 'api-test', delay: 0,
   });
   assert.equal(started.status, 202);
   assert.ok(started.data.jobId);

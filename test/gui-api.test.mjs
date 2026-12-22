@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { CSV, startServer, post, get, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const roles = (columns) => Object.fromEntries(columns.map((c) => [c.name, c.role]));
 
 test('the roster and the preview say how each CSV column is used', async (t) => {
@@ -186,23 +186,22 @@ test('POST /api/csv/delete removes saved CSVs safely and never deletes the suppr
 });
 
 test('template studio creates, reads, saves, uploads/deletes assets, duplicates, deletes, and guards paths', async (t) => {
-  const server = await startServer();
+  const state = mkdtempSync(join(tmpdir(), 'mailroom-studio-'));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  mkdirSync(join(state, 'templates'));
+  copyFileSync(join(ROOT, TEMPLATE), join(state, TEMPLATE));
+  mkdirSync(dirname(join(state, CSV)), { recursive: true });
+  copyFileSync(join(ROOT, CSV), join(state, CSV));
+  const server = await startServer({ env: { MAILROOM_STATE_DIR: state } });
+  t.after(server.stop);
   const stem = `studio-test-${process.pid}`;
   const copyStem = `${stem}-copy`;
-  const cleanup = () => {
-    for (const s of [stem, copyStem, `sym-${process.pid}`]) {
-      rmSync(join(ROOT, 'templates', `${s}.html`), { force: true });
-      rmSync(join(ROOT, 'templates', `${s}-assets`), { recursive: true, force: true });
-    }
-    rmSync(join(ROOT, 'templates', `.hidden-${process.pid}.html`), { force: true });
-  };
-  t.after(async () => { cleanup(); await server.stop(); });
 
   // Read existing bundled template + assets.
   const bundled = await get(server.base, '/api/templates/read?path=' + encodeURIComponent(TEMPLATE));
   assert.equal(bundled.status, 200);
   assert.match(bundled.data.html, /<html/i);
-  assert.ok(bundled.data.assets.length > 0);
+  assert.deepEqual(bundled.data.assets, []);
 
   // Create new template.
   const created = await post(server.base, '/api/templates/save', {
@@ -211,6 +210,7 @@ test('template studio creates, reads, saves, uploads/deletes assets, duplicates,
   });
   assert.equal(created.status, 201);
   assert.equal(created.data.path, `templates/${stem}.html`);
+  assert.equal(existsSync(join(ROOT, created.data.path)), false, 'studio writes must stay outside the package tree');
 
   // Update existing template HTML.
   const updated = await post(server.base, '/api/templates/save', {
@@ -244,17 +244,17 @@ test('template studio creates, reads, saves, uploads/deletes assets, duplicates,
   const dup = await post(server.base, '/api/templates/duplicate', { path: created.data.path, name: copyStem });
   assert.equal(dup.status, 201);
   assert.equal(dup.data.path, `templates/${copyStem}.html`);
-  assert.equal(existsSync(join(ROOT, 'templates', `${copyStem}-assets`, 'badge.png')), true);
+  assert.equal(existsSync(join(state, 'templates', `${copyStem}-assets`, 'badge.png')), true);
   assert.equal((await post(server.base, '/api/templates/duplicate', { path: created.data.path, name: copyStem })).status, 409);
 
   // Delete single asset, then delete templates (removing asset folder too).
   const rmAsset = await post(server.base, '/api/templates/assets/delete', { template: created.data.path, filename: 'badge.png' });
   assert.equal(rmAsset.status, 200);
-  assert.equal(existsSync(join(ROOT, 'templates', `${stem}-assets`, 'badge.png')), false);
+  assert.equal(existsSync(join(state, 'templates', `${stem}-assets`, 'badge.png')), false);
 
   assert.equal((await post(server.base, '/api/templates/delete', { path: dup.data.path })).status, 200);
-  assert.equal(existsSync(join(ROOT, 'templates', `${copyStem}.html`)), false);
-  assert.equal(existsSync(join(ROOT, 'templates', `${copyStem}-assets`)), false);
+  assert.equal(existsSync(join(state, 'templates', `${copyStem}.html`)), false);
+  assert.equal(existsSync(join(state, 'templates', `${copyStem}-assets`)), false);
   assert.equal((await post(server.base, '/api/templates/delete', { path: created.data.path })).status, 200);
 
   // Reject path traversal, dotfile/dot-segment names, invalid asset extensions, empty HTML, and symlinks.
@@ -267,13 +267,12 @@ test('template studio creates, reads, saves, uploads/deletes assets, duplicates,
   assert.equal((await post(server.base, '/api/templates/assets', { template: `templates/${stem}.html`, filename: '.dot.png', dataBase64: pngBytes })).status, 400);
   assert.equal((await post(server.base, '/api/templates/assets/delete', { template: `templates/${stem}.html`, filename: '.dot.png' })).status, 400);
 
-  const symPath = join(ROOT, 'templates', `sym-${process.pid}.html`);
+  const symPath = join(state, 'templates', `sym-${process.pid}.html`);
   symlinkSync(join(ROOT, 'package.json'), symPath);
   assert.equal((await get(server.base, `/api/templates/read?path=templates/sym-${process.pid}.html`)).status, 400);
-  const symAssetsDir = join(ROOT, 'templates', `${stem}-assets`);
-  mkdirSync(join(ROOT, 'templates', `ext-dir-${process.pid}`), { recursive: true });
-  t.after(() => rmSync(join(ROOT, 'templates', `ext-dir-${process.pid}`), { recursive: true, force: true }));
-  symlinkSync(join(ROOT, 'templates', `ext-dir-${process.pid}`), symAssetsDir);
+  const symAssetsDir = join(state, 'templates', `${stem}-assets`);
+  mkdirSync(join(state, 'templates', `ext-dir-${process.pid}`), { recursive: true });
+  symlinkSync(join(state, 'templates', `ext-dir-${process.pid}`), symAssetsDir);
   assert.equal((await post(server.base, '/api/templates/assets', { template: `templates/${stem}.html`, filename: 'ok.png', dataBase64: pngBytes })).status, 400);
 });
 

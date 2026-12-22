@@ -83,6 +83,8 @@ export function verifyUnsubscribeToken(token, secret, previousSecrets = []) {
  *   unsubscribeSecret?: string,
  *   isLocal: boolean,
  *   configured: boolean,
+ *   provider: 'smtp' | 'ses',
+ *   ses: import('./ses.mjs').SesConfig,
  *   socketTimeout?: number,
  *   maxPerHour?: string,
  *   maxPerDomainPerHour?: string,
@@ -121,6 +123,13 @@ export function addressDomain(value) {
  * @returns {string[]}
  */
 export function missingSmtpFields(cfg) {
+  if (cfg.provider === 'ses') {
+    return [
+      ['SES_REGION', cfg.ses.region],
+      ['AWS_ACCESS_KEY_ID', cfg.ses.accessKeyId],
+      ['AWS_SECRET_ACCESS_KEY', cfg.ses.secretAccessKey],
+    ].filter(([, value]) => !value).map(([name]) => name);
+  }
   if (cfg.isLocal) return [];
   /** @type {string[]} */
   const missing = [];
@@ -146,6 +155,15 @@ export function resolveSmtpConfig(env = process.env) {
   const requireTLS = !secure && !isLocal;
   const from = env.EMAIL_FROM || env.SMTP_FROM || user;
   const replyTo = (env.EMAIL_REPLY_TO || '').trim();
+  const provider = (env.MAILROOM_SEND_PROVIDER || '').trim().toLowerCase() === 'ses' ? 'ses' : 'smtp';
+  const ses = {
+    region: (env.SES_REGION || env.AWS_REGION || '').trim(),
+    accessKeyId: (env.AWS_ACCESS_KEY_ID || '').trim(),
+    secretAccessKey: (env.AWS_SECRET_ACCESS_KEY || '').trim(),
+    sessionToken: (env.AWS_SESSION_TOKEN || '').trim(),
+    configurationSet: (env.SES_CONFIGURATION_SET || '').trim(),
+    endpoint: (env.SES_ENDPOINT || '').trim(),
+  };
 
   return {
     host,
@@ -161,7 +179,11 @@ export function resolveSmtpConfig(env = process.env) {
     publicUrl: (env.MAILROOM_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
     unsubscribeSecret: String(env.MAILROOM_UNSUBSCRIBE_SECRET || '').trim(),
     isLocal,
-    configured: Boolean((user && pass) || isLocal),
+    provider,
+    ses,
+    configured: provider === 'ses'
+      ? Boolean(ses.region && ses.accessKeyId && ses.secretAccessKey)
+      : Boolean((user && pass) || isLocal),
   };
 }
 

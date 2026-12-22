@@ -15,9 +15,12 @@
  * restricted to `data/` and `templates/`.
  */
 
+import './lib/require-node.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import { createLoginLimiter, createSessionStore, hashPassword, parseCookies, parsePasswordHash, verifyPassword } from './lib/auth.mjs';
+import { defaultAuditPath } from './lib/audit.mjs';
+import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, normalizeUsername } from './lib/users.mjs';
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
 import { errMsg, errCode, errStatus } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
@@ -28,18 +31,21 @@ import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  createMailer,
   escapeHtml,
   defaultLogPath,
   defaultSuppressionPath,
   loadOrCreateUnsubscribeSecret,
   verifyUnsubscribeToken,
   addSuppressed,
+  isSuppressed,
   isSuppressionStorageHealthy,
   resolveSmtpConfig,
   SIGNAL_EXIT,
   describeInterruption,
 } from './lib/core.mjs';
 import { missingSmtpFields, previousUnsubscribeSecrets } from './lib/mailer.mjs';
+import { addSubscriber, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
@@ -65,6 +71,9 @@ const DATA_DIR = join(STATE_ROOT, 'data');
 const TEMPLATE_DIR = join(STATE_ROOT, 'templates');
 const LOG_PATH = defaultLogPath();
 const SUPPRESSION_PATH = defaultSuppressionPath();
+// Public signup is off unless a list is named (config.mjs checks the name).
+const SIGNUP_LIST = String(process.env.MAILROOM_SIGNUP_LIST || '').trim();
+const SIGNUP_PATH = SIGNUP_LIST ? join(DATA_DIR, SIGNUP_LIST) : '';
 const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(STATE_ROOT, 'logs', 'schedule.json'));
 // A schedule that came due while the server was off is sent if it is at most
 // this late; later than that it is parked as "missed" for a human to decide.
@@ -123,6 +132,7 @@ function assertBindingIsSafe(host) {
       `Refusing to serve Mailroom on ${host} without a password.`,
       'Anyone who can reach this port could send mail with your SMTP account.',
       'Set MAILROOM_PASSWORD_HASH (or MAILROOM_PASSWORD) to a long passphrase before binding beyond loopback.',
+      'Create a hash with: node src/lib/auth.mjs',
     ].join('\n  '));
   }
 }
@@ -148,17 +158,31 @@ const ALLOWED_ORIGINS = new Set([...ALLOWED_HOSTS].flatMap((h) => [`http://${h}`
 function publicUrlConfig() {
   const raw = (process.env.MAILROOM_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   try {
-    if (!raw) return { host: '', origin: '', unsubPath: '' };
+    if (!raw) return { host: '', origin: '', unsubPath: '', basePath: '' };
     const u = new URL(raw);
     const base = u.pathname.replace(/\/+$/, '');
     return {
       host: u.host.toLowerCase(),
       origin: u.origin.toLowerCase(),
       unsubPath: base ? `${base}/unsubscribe` : '',
+      basePath: base,
     };
   } catch {
-    return { host: '', origin: '', unsubPath: '' };
+    return { host: '', origin: '', unsubPath: '', basePath: '' };
   }
+}
+
+/**
+ * Which public signup page a path is (also under the public URL's own path),
+ * or '' when signup is off or the path is something else.
+ * @param {string} pathname
+ * @returns {'form' | 'confirm' | ''}
+ */
+function signupRoute(pathname) {
+  if (!SIGNUP_PATH) return '';
+  const { basePath } = publicUrlConfig();
+  const local = basePath && pathname.startsWith(`${basePath}/`) ? pathname.slice(basePath.length) : pathname;
+  return local === '/subscribe' ? 'form' : local === '/subscribe/confirm' ? 'confirm' : '';
 }
 
 /** @param {string} pathname */
@@ -174,26 +198,38 @@ const hasWebhookCredentials = (req, pathname) => {
   return Boolean(req.headers.authorization || req.headers['x-mailroom-signature'] || req.headers['x-hub-signature-256']);
 };
 
-// ── Optional password gate ───────────────────────────────────────────
+// ── Accounts and the password gate ───────────────────────────────────
 // Loopback-only installs need none. A Docker or LAN install must set a
 // password or anyone on the network can send with these credentials.
-// MAILROOM_PASSWORD_HASH (see src/lib/auth.mjs) keeps only a salted scrypt
-// hash on disk; a plaintext MAILROOM_PASSWORD still works so existing configs
-// keep running, and is hashed in memory with a fresh salt before any comparison.
+// Accounts (admin or editor) live in users.json next to the send log. The
+// first start with MAILROOM_PASSWORD_HASH (see src/lib/auth.mjs) or a
+// plaintext MAILROOM_PASSWORD turns that password into the first admin
+// account ("admin"); once any account exists the variable is no longer used.
 const PASSWORD = String(process.env.MAILROOM_PASSWORD || '');
 const PASSWORD_HASH = String(process.env.MAILROOM_PASSWORD_HASH || '').trim();
-const AUTH_ON = PASSWORD_HASH.length > 0 || PASSWORD.length > 0;
-const MAX_PASSWORD_LENGTH = 1024;
+const USERS_PATH = defaultUsersPath();
+const AUDIT_PATH = defaultAuditPath();
 
+// A damaged user file refuses to start, like a damaged hash: guessing could
+// open the app or lock everyone out. The configured hash only matters while it
+// still has to seed the first account.
+const users = createUserStore(USERS_PATH);
 /** @type {unknown} */
-let hashError = null;
-if (PASSWORD_HASH) {
-  try { parsePasswordHash(PASSWORD_HASH); } catch (err) { hashError = err; }
+let hashError = users.problem ? new Error(users.problem) : null;
+if (PASSWORD_HASH && users.size() === 0) {
+  try { parsePasswordHash(PASSWORD_HASH); } catch (err) { hashError ??= err; }
+}
+const AUTH_ON = PASSWORD_HASH.length > 0 || PASSWORD.length > 0 || users.size() > 0;
+
+/** Turns the configured password into the first admin when no account exists yet. */
+async function seedFirstAdmin() {
+  if (users.size() > 0 || !(PASSWORD_HASH || PASSWORD)) return;
+  await users.add({ username: FIRST_ADMIN, role: 'admin', hash: PASSWORD_HASH || await hashPassword(PASSWORD) });
 }
 
+// Checked for names that do not exist, so a wrong name costs the same time as a wrong password.
 /** @type {Promise<string> | null} */
-let memoryHash = null;
-const storedHash = () => PASSWORD_HASH || (memoryHash ??= hashPassword(PASSWORD));
+let unknownUserHash = null;
 
 // Behind a reverse proxy that terminates TLS, the proxy's X-Forwarded-* headers
 // say how the browser really connected. They are honoured only when asked for:
@@ -220,6 +256,13 @@ const loginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 8 });
 // per-address allowance. While it is exceeded, every login waits, even a correct one.
 const ALL_CLIENTS = '*';
 const globalLoginLimiter = createLoginLimiter({ windowMs: 60_000, maxAttempts: 60 });
+// Public signups send mail to whatever address is typed in, so every
+// submission counts per client; mail sent counts in total and per inbox (which
+// stops the form being used to flood one person's inbox).
+const signupClientLimiter = createLoginLimiter({ windowMs: 10 * 60_000, maxAttempts: 5 });
+const signupTotalLimiter = createLoginLimiter({ windowMs: 60 * 60_000, maxAttempts: 200 });
+const signupAddressLimiter = createLoginLimiter({ windowMs: 60 * 60_000, maxAttempts: 2 });
+const signupConfirmLimiter = createLoginLimiter({ windowMs: 10 * 60_000, maxAttempts: 20 });
 
 /** @param {IncomingMessage} req @param {string} token @param {number} maxAgeSeconds */
 function sessionCookie(req, token, maxAgeSeconds) {
@@ -271,8 +314,8 @@ function crossSiteReason(req, rawPath = '') {
     try { originHost = new URL(origin).host; } catch { /* "null" and junk are foreign */ }
     const ownHost = String((TRUST_PROXY && firstForwarded(req, 'x-forwarded-host')) || req.headers.host || '').toLowerCase();
     const { origin: publicOrigin } = publicUrlConfig();
-    const publicUnsubOrigin = isUnsubscribePath(rawPath) && publicOrigin && origin === publicOrigin;
-    if (!ALLOWED_ORIGINS.has(origin) && !publicUnsubOrigin && !(originHost && originHost === ownHost)) return 'Cross-origin request refused';
+    const publicPageOrigin = (isUnsubscribePath(rawPath) || signupRoute(rawPath) !== '') && publicOrigin && origin === publicOrigin;
+    if (!ALLOWED_ORIGINS.has(origin) && !publicPageOrigin && !(originHost && originHost === ownHost)) return 'Cross-origin request refused';
   }
   // Modern browsers label every request; same-site (a sibling subdomain) is
   // still not us.
@@ -300,14 +343,30 @@ async function readSmallBody(req, limit = 8192) {
 }
 
 /**
+ * @param {string} actionPath
+ * @param {string} token
+ * @param {string} label
+ */
+const tokenForm = (actionPath, token, label) => (token
+  ? `<form method="POST" action="${escapeHtml(actionPath)}"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit">${escapeHtml(label)}</button></form>`
+  : '');
+
+/**
  * @param {ServerResponse} res
  * @param {number} code
  * @param {{ title: string, heading: string, message: string, token?: string, actionPath?: string }} opts
  */
 function renderUnsubscribePage(res, code, { title, heading, message, token = '', actionPath = '/unsubscribe' }) {
-  const form = token
-    ? `<form method="POST" action="${escapeHtml(actionPath)}"><input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit">Unsubscribe</button></form>`
-    : '';
+  renderPage(res, code, { title, heading, message, form: tokenForm(actionPath, token, 'Unsubscribe') });
+}
+
+/**
+ * A small standalone page for the public endpoints. `message` and `form` are HTML: callers escape what they put in.
+ * @param {ServerResponse} res
+ * @param {number} code
+ * @param {{ title: string, heading: string, message: string, form?: string }} opts
+ */
+function renderPage(res, code, { title, heading, message, form = '' }) {
   const body = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -320,6 +379,8 @@ function renderUnsubscribePage(res, code, { title, heading, message, token = '',
   main { max-width: 440px; width: 100%; padding: 28px; border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius: 12px; }
   h1 { margin: 0 0 12px; font-size: 20px; }
   p { margin: 0 0 18px; line-height: 1.5; }
+  label { display: block; }
+  input[type=email], input[type=text] { font: inherit; width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; }
   button { font: inherit; font-weight: 600; padding: 10px 18px; border-radius: 8px; border: 0; background: #1d4ed8; color: #fff; cursor: pointer; }
   code { font-family: ui-monospace, monospace; word-break: break-all; }
 </style>
@@ -337,6 +398,129 @@ function renderUnsubscribePage(res, code, { title, heading, message, token = '',
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Length', Buffer.byteLength(body));
   res.end(body);
+}
+
+const SIGNUP_FORM = (/** @type {string} */ action) => `<form method="POST" action="${escapeHtml(action)}">
+  <p><label>Email address<input type="email" name="email" required maxlength="254" autocomplete="email"></label></p>
+  <p><label>Name (optional)<input type="text" name="name" maxlength="100" autocomplete="name"></label></p>
+  <p style="position:absolute;left:-9999px" aria-hidden="true"><label>Leave this empty<input type="text" name="website" tabindex="-1" autocomplete="off"></label></p>
+  <button type="submit">Subscribe</button>
+</form>`;
+
+/**
+ * Mails the confirmation link. Nothing is added to the list until it is used.
+ * @param {string} email
+ * @param {string} name
+ */
+async function sendConfirmation(email, name) {
+  const cfg = resolveSmtpConfig();
+  const token = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name });
+  const link = `${cfg.publicUrl}/subscribe/confirm?token=${encodeURIComponent(token)}`;
+  const mailer = createMailer(cfg);
+  try {
+    const result = await mailer.send({
+      to: email,
+      subject: 'Confirm your subscription',
+      html: `<p>Open this link to confirm your subscription:</p><p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p><p>If you did not ask for this, ignore this email and nothing will happen. The link works for 24 hours.</p>`,
+      assetsDir: null,
+    });
+    if (!result.success) console.error('[signup] confirmation mail not sent:', result.error);
+  } finally {
+    mailer.close();
+  }
+}
+
+/**
+ * The public signup pages. The answer to a submission is the same whether the
+ * address is new, already on the list or suppressed, and the mail goes out
+ * after the reply, so neither the words nor the timing give an address away.
+ * @param {IncomingMessage} req
+ * @param {ServerResponse} res
+ * @param {URL} url
+ * @param {'form' | 'confirm'} kind
+ */
+async function handleSignup(req, res, url, kind) {
+  const { pathname } = url;
+  if (kind === 'form') {
+    if (req.method === 'GET') {
+      return renderPage(res, 200, { title: 'Subscribe', heading: 'Subscribe', message: 'Enter your address and we will email you a link to confirm.', form: SIGNUP_FORM(pathname) });
+    }
+    const ip = clientIp(req);
+    if (signupClientLimiter.isBlocked(ip) || signupTotalLimiter.isBlocked(ALL_CLIENTS)) {
+      return renderPage(res, 429, { title: 'Subscribe', heading: 'Too many requests', message: 'Please try again later.' });
+    }
+    signupClientLimiter.note(ip, false);
+
+    const form = new URLSearchParams(await readSmallBody(req));
+    const email = (form.get('email') || '').trim().toLowerCase();
+    if (!isSignupAddress(email)) {
+      return renderPage(res, 400, { title: 'Subscribe', heading: 'Check the address', message: 'That does not look like an email address.', form: SIGNUP_FORM(pathname) });
+    }
+    // Every lookup runs whatever the others found, so the work done before
+    // replying is the same for every address. A filled third field (hidden
+    // from real visitors) means a script.
+    const mailbox = mailboxKey(email);
+    const known = [
+      isSuppressed(SUPPRESSION_PATH, email),
+      isSubscribed(SIGNUP_PATH, email),
+      signupAddressLimiter.isBlocked(mailbox),
+      Boolean(form.get('website')),
+    ].some(Boolean);
+    if (!known) {
+      signupAddressLimiter.note(mailbox, false);
+      // Only mail that goes out counts toward the hourly total, so junk posts
+      // cannot use it up and lock real visitors out.
+      signupTotalLimiter.note(ALL_CLIENTS, false);
+    }
+    renderPage(res, 200, {
+      title: 'Check your email',
+      heading: 'Check your email',
+      message: 'If that address can be subscribed, a confirmation link is on its way. Nothing is added until you open it and confirm.',
+    });
+    // After the reply, so the time it took does not depend on the address.
+    if (!known) {
+      const name = form.get('name') || '';
+      setImmediate(() => sendConfirmation(email, name).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
+    }
+    return;
+  }
+
+  if (req.method === 'POST') {
+    const ip = clientIp(req);
+    if (signupConfirmLimiter.isBlocked(ip)) {
+      return renderPage(res, 429, { title: 'Confirm', heading: 'Too many requests', message: 'Please try again later.' });
+    }
+    signupConfirmLimiter.note(ip, false);
+  }
+  let token = url.searchParams.get('token') || '';
+  if (req.method === 'POST') token ||= new URLSearchParams(await readSmallBody(req)).get('token') || '';
+  const verified = verifyConfirmToken(token, [loadOrCreateUnsubscribeSecret(), ...previousUnsubscribeSecrets()]);
+  if (!verified) {
+    return renderPage(res, 400, { title: 'Invalid link', heading: 'Invalid link', message: 'This confirmation link is invalid or has been modified.' });
+  }
+  if (verified.expired) {
+    const formPath = pathname.replace(/\/confirm$/, '');
+    return renderPage(res, 410, { title: 'Link expired', heading: 'Link expired', message: `This confirmation link has expired. <a href="${escapeHtml(formPath)}">Sign up again</a> to get a new one.` });
+  }
+  if (req.method === 'GET') {
+    // A mail scanner may open the link; only the button subscribes.
+    return renderPage(res, 200, {
+      title: 'Confirm your subscription',
+      heading: 'Confirm your subscription?',
+      message: `Subscribe <code>${escapeHtml(verified.email)}</code>.`,
+      form: tokenForm(pathname, token, 'Confirm subscription'),
+    });
+  }
+  // Suppression is checked again: the address may have opted out since it signed up.
+  if (isSuppressed(SUPPRESSION_PATH, verified.email)) {
+    return renderPage(res, 200, { title: 'Not added', heading: 'Not added', message: `<code>${escapeHtml(verified.email)}</code> is on the unsubscribe list, so it was not added.` });
+  }
+  addSubscriber(SIGNUP_PATH, verified.email, verified.name);
+  return renderPage(res, 200, {
+    title: 'Subscribed',
+    heading: 'You are subscribed',
+    message: `Your subscription is confirmed for <code>${escapeHtml(verified.email)}</code>.`,
+  });
 }
 
 /** @param {string} absolute */
@@ -357,6 +541,9 @@ const serverState = {
   tickMs: TICK_MS,
   appVersion: APP_VERSION,
   authOn: AUTH_ON,
+  users,
+  auditPath: AUDIT_PATH,
+  endSessions: (username) => sessions.deleteOwnedBy(username),
   configFilePath: configFile.path,
   isShuttingDown: () => shuttingDown,
 };
@@ -409,7 +596,8 @@ async function route(req, res) {
   const host = String(req.headers.host || '').toLowerCase();
   const rawPath = String(req.url || '/').split(/[?#]/)[0];
   const { host: publicHost } = publicUrlConfig();
-  const publicEndpoint = isUnsubscribePath(rawPath) || rawPath === '/api/webhooks/bounces';
+  const signupKind = signupRoute(rawPath);
+  const publicEndpoint = isUnsubscribePath(rawPath) || rawPath === '/api/webhooks/bounces' || signupKind !== '';
   const allowedHost = ALLOWED_HOSTS.has(host) || (publicEndpoint && publicHost && host === publicHost);
   if (LOOPBACK && PORT !== 0 && host && !allowedHost) {
     return fail(res, 403, 'Unexpected Host header');
@@ -417,7 +605,9 @@ async function route(req, res) {
 
   const crossSite = crossSiteReason(req, rawPath);
   const webhookCredentials = hasWebhookCredentials(req, rawPath);
-  if (crossSite && !webhookCredentials) return fail(res, 403, crossSite);
+  // The signup form is the one page meant to be posted to from other sites.
+  const embeddedSignup = req.method === 'POST' && signupKind === 'form';
+  if (crossSite && !webhookCredentials && !embeddedSignup) return fail(res, 403, crossSite);
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
@@ -489,6 +679,10 @@ async function route(req, res) {
     });
   }
 
+  // Public signup with double opt-in (only when MAILROOM_SIGNUP_LIST is set).
+  const signupPage = signupRoute(pathname);
+  if (signupPage && (req.method === 'GET' || req.method === 'POST')) return handleSignup(req, res, url, signupPage);
+
   // ── Password gate ──────────────────────────────────────────────────
   if (req.method === 'POST' && pathname === '/api/login') {
     const body = await readJson(req);
@@ -502,23 +696,29 @@ async function route(req, res) {
     const releaseClient = loginLimiter.reserve(ip);
     const releaseAll = globalLoginLimiter.reserve(ALL_CLIENTS);
     const given = typeof body.password === 'string' ? body.password : '';
+    // Clients that send only a password sign in as the first admin.
+    const account = users.get(normalizeUsername(body.username) || FIRST_ADMIN);
+    const hashChecked = account?.hash;
     /** @type {boolean} */
     let ok;
     try {
       ok = given.length > 0 && given.length <= MAX_PASSWORD_LENGTH
-        && await verifyPassword(given, await storedHash());
+        && await verifyPassword(given, hashChecked ?? await (unknownUserHash ??= hashPassword('no such account')))
+        && Boolean(account);
     } catch (err) {
       releaseClient();
       releaseAll();
       throw err;
     }
-    if (!ok) return fail(res, 401, 'Wrong password');
+    if (!ok || !account) return fail(res, 401, 'Wrong username or password');
     loginLimiter.note(ip, true);
     releaseAll();
+    // The password check takes a while; a reset or removal that landed meanwhile wins.
+    if (users.get(account.username)?.hash !== hashChecked) return fail(res, 401, 'Wrong username or password');
 
     // A new login replaces the session it was made from.
     sessions.delete(sessionOf(req));
-    res.setHeader('Set-Cookie', sessionCookie(req, sessions.create(), SESSION_SECONDS));
+    res.setHeader('Set-Cookie', sessionCookie(req, sessions.create(account.username), SESSION_SECONDS));
     return json(res, 200, { ok: true });
   }
 
@@ -529,7 +729,9 @@ async function route(req, res) {
   }
 
   const publicPath = ['/login.html', '/login.css', '/login.js', '/favicon.svg'].includes(pathname);
-  const authenticated = AUTH_ON && !crossSite && sessions.has(sessionOf(req));
+  const account = AUTH_ON && !crossSite ? users.get(sessions.owner(sessionOf(req)) ?? '') : undefined;
+  const authenticated = Boolean(account);
+  const user = account ? { username: account.username, role: account.role } : null;
   if (AUTH_ON && !publicPath && !webhookCredentials && !authenticated) {
     if (pathname.startsWith('/api/')) return fail(res, 401, 'Sign in required');
     res.statusCode = 302;
@@ -540,7 +742,7 @@ async function route(req, res) {
 
   if (req.method === 'GET' && serveStatic(res, pathname)) return;
 
-  if (await dispatchApi(req, res, url, serverState, authenticated)) return;
+  if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
 
   if (pathname.startsWith('/api/')) return fail(res, 404, 'Unknown endpoint');
   fail(res, 404, 'Not found');
@@ -633,13 +835,13 @@ export function startServer({ port = PORT, host = HOST } = {}) {
     return Promise.reject(err);
   }
   const activeServer = server;
-  started = new Promise((resolveListen) => {
+  started = seedFirstAdmin().then(() => new Promise((resolveListen) => {
     activeServer.listen(port, host, () => {
       activeServer.off('error', onListenError);
       startScheduler(serverState, { paused: PAUSE_SCHEDULER });
       resolveListen(activeServer.address());
     });
-  });
+  }));
   return started;
 }
 
@@ -660,14 +862,19 @@ function banner() {
   console.log(`  ─────────────`);
   console.log(`  url       ${TLS_ON ? 'https' : 'http'}://${HOST}:${PORT}`);
   const missing = missingSmtpFields(cfg);
-  console.log(`  smtp      ${cfg.host}:${cfg.port} ${cfg.configured ? '(configured)' : `(missing ${missing.join(', ')}; set it up in the browser)`}`);
+  const sender = cfg.provider === 'ses' ? `ses       ${cfg.ses.region || '(no region)'}` : `smtp      ${cfg.host}:${cfg.port}`;
+  console.log(`  ${sender} ${cfg.configured ? '(configured)' : `(missing ${missing.join(', ')}${cfg.provider === 'ses' ? '' : '; set it up in the browser'})`}`);
   console.log(`  config    ${rel(configFile.path)}`);
-  if (PASSWORD && !PASSWORD_HASH) console.log('  password  stored in plaintext (MAILROOM_PASSWORD); switch to MAILROOM_PASSWORD_HASH: node src/lib/auth.mjs');
+  if (users.size() > 0 && (PASSWORD || PASSWORD_HASH)) {
+    console.log(`  accounts  ${rel(USERS_PATH)} is in use; MAILROOM_PASSWORD(_HASH) only seeded the first admin and is now ignored`);
+  } else if (PASSWORD && !PASSWORD_HASH) {
+    console.log('  password  stored in plaintext (MAILROOM_PASSWORD); switch to MAILROOM_PASSWORD_HASH: node src/lib/auth.mjs');
+  }
   console.log(`  log       ${rel(LOG_PATH)}`);
   if (!LOOPBACK) {
     if (!TLS_ON) console.log('  transport plain HTTP (MAILROOM_ALLOW_INSECURE=1)');
     console.log(AUTH_ON
-      ? '  access    password required'
+      ? '  access    sign-in required'
       : '  access    NO PASSWORD — anyone who can reach this port can send mail');
   }
   console.log('\n  Ctrl+C to stop.\n');

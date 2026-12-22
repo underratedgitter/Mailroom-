@@ -22,11 +22,13 @@
     </div>
 
     <h1>Sign in to this mailroom</h1>
+    <label for="username">Username</label>
+    <input id="username" type="text" value="admin" autocomplete="username" spellcheck="false" required>
     <label for="password">Password</label>
     <input id="password" type="password" autocomplete="current-password" autofocus required>
     <button type="submit" id="submit">Sign in</button>
     <p class="error" id="error" role="alert"></p>
-    <p class="foot">This install requires the password set by whoever started it.</p>
+    <p class="foot">This install requires an account. Ask whoever runs it if you do not have one.</p>
   </form>
 
 <script src="/login.js"></script>

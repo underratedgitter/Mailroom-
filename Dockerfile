@@ -1,7 +1,7 @@
 # Mailroom — self-hosted mail sender
 FROM node:22-alpine
 
-LABEL org.opencontainers.image.version="2.1.0"
+LABEL org.opencontainers.image.version="2.2.0"
 
 WORKDIR /app
 
@@ -19,6 +19,7 @@ COPY bin ./bin
 COPY src ./src
 COPY public ./public
 COPY --chown=node:node templates ./templates
+COPY data/recipients.example.csv ./data/
 
 RUN mkdir -p data logs /home/node/.mailroom \
  && chown node:node data logs /home/node/.mailroom

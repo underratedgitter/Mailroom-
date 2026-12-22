@@ -9,7 +9,7 @@ import { startServer, post, get, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 import { CSV } from './helpers/server.mjs';
-const TEMPLATE = 'templates/bcci-connect.html';
+const TEMPLATE = 'templates/example-newsletter.html';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FAST = { SCHEDULER_INTERVAL_MS: '100' };
 

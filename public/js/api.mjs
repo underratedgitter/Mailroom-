@@ -101,29 +101,24 @@ export const state = {
   loaded: false,
   stateSig: '',
   online: true,
-  version: '',
-  platform: '',
   smtp: null,
   setup: { configured: false, configPath: '', authRequired: false },
   conn: 'idle', // idle | wait | ok | bad — outcome of the last connection check
   csvs: [],
+  segment: { lists: [], tags: [] }, // extra saved lists and tags narrowing the primary list
   templates: [],
   log: { path: '', entries: 0, campaigns: [] },
   campaigns: null,
-  suppression: { path: '', count: 0 },
   queue: null,
   suppressed: null,
   campaignPage: { q: '', offset: 0, limit: 25, total: 0, filtered: 0 },
   suppressionPage: { q: '', reason: '', offset: 0, limit: 50, filtered: 0 },
   rosterPage: { q: '', offset: 0, pageSize: 200 },
-  dns: null,
-  webhook: { configured: false },
 
   mode: 'saved', // which source the campaign really uses: saved | paste
   tab: 'saved', // which source tab is showing: saved | paste | upload
   rosters: { saved: null, paste: null, upload: null },
   rosterErrors: { saved: '', paste: '', upload: '' },
-  rosterSig: '',
   rosterMarked: -1,
   columns: [],
   upload: null,
@@ -131,7 +126,6 @@ export const state = {
   rosterSeq: 0,
   pasteSeq: 0,
   index: 0,
-  total: 0,
   lastPreview: null,
   previewError: '',
   previewMode: 'html',
@@ -143,6 +137,7 @@ export const state = {
   studioDirty: false,
   studioAssets: [],
   studioSeq: 0,
+  visualDoc: null, // the design open in the visual editor, or null
 
   sending: false,
   stream: null,
@@ -171,6 +166,7 @@ export const hooks = {
   loadRoster: async () => {},
   renderTemplateControls: () => {},
   loadStudioTemplate: async (_opts) => {},
+  syncVisualEditor: () => {},
   attachJob: (_jobId) => {},
 };
 
@@ -261,6 +257,11 @@ export function currentDelay() {
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 4000;
 }
 
+/** Which saved lists and tags the request addresses. */
+export function audience() {
+  return { csv: ui.csv.value, csvs: state.segment.lists, tags: state.segment.tags };
+}
+
 export function body(extra = {}) {
   const base = {
     html: ui.template.value,
@@ -271,7 +272,7 @@ export function body(extra = {}) {
   };
   return state.mode === 'paste'
     ? { ...base, raw: ui.pasteBox.value }
-    : { ...base, csv: ui.csv.value };
+    : { ...base, ...audience() };
 }
 
 export function formatWhen(iso) {

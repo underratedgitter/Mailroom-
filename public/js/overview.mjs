@@ -42,7 +42,6 @@ export async function loadHealth() {
   try {
     const data = await api('/api/health');
     state.online = true;
-    state.version = data.version || state.version;
     setText(ui.aboutHealth, 'Online' + (data.version ? ' · v' + data.version : ''));
   } catch {
     state.online = false;

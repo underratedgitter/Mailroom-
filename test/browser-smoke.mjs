@@ -15,6 +15,8 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   const browser = await firefox.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
+  // Report the stalled action before the test runner cancels the entire flow.
+  page.setDefaultTimeout(15_000);
   await page.goto(server.base);
   // Without SMTP settings the flow opens on the mailbox step; this test is about the editor.
   await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
@@ -26,8 +28,11 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
   await page.getByText('More template options', { exact: true }).click();
   await page.getByRole('tab', { name: 'Template studio', exact: true }).click();
+  await page.locator('#studioFile').filter({ hasText: 'templates/editor.html' }).waitFor();
+  assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Original</p>');
   await page.locator('#studioHtml').fill('<p>Unsaved edit</p>');
   await page.locator('#assetInput').setInputFiles({ name: 'badge.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aXcAAAAASUVORK5CYII=', 'base64') });
+  await page.locator('#studioStatus').filter({ hasText: 'Image uploaded. Unsaved changes.' }).waitFor();
   await page.locator('#assetList').getByText('badge.png', { exact: true }).waitFor();
   assert.equal(await page.locator('#studioHtml').inputValue(), '<p>Unsaved edit</p>');
   await page.getByRole('tab', { name: 'Message', exact: true }).click();
@@ -238,6 +243,42 @@ test('the send flow walks mailbox, message, recipients and send one step at a ti
   await page.locator('#runState').filter({ hasText: /^Finished$/ }).waitFor();
   assert.equal(sink.messages.length, 1);
   assert.deepEqual(sink.messages[0].to, ['<ada@example.test>']);
+});
+
+test('reconnecting to a campaign replays each progress record once', { timeout: 30_000 }, async (t) => {
+  const server = await startServer();
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.base);
+  await page.route('**/api/jobs/active', route => route.fulfill({ json: { jobId: 'fixture' } }));
+  const counts = await page.evaluate(async () => {
+    const streams = [];
+    let reconnected;
+    const ready = new Promise(resolve => { reconnected = resolve; });
+    globalThis.EventSource = class {
+      constructor() {
+        streams.push(this);
+        if (streams.length === 2) reconnected();
+      }
+      close() {}
+    };
+    const { listen, lockControls } = await import('/js/send.mjs');
+    const { state } = await import('/js/api.mjs');
+    lockControls();
+    listen('fixture');
+    const replay = (stream) => {
+      stream.onmessage({ data: JSON.stringify({ type: 'start', total: 3 }) });
+      stream.onmessage({ data: JSON.stringify({ type: 'progress', index: 1, status: 'sent', email: 'one@example.test' }) });
+      return state.run.sent;
+    };
+    const before = replay(streams[0]);
+    await streams[0].onerror();
+    await ready;
+    return [before, replay(streams[1])];
+  });
+  assert.deepEqual(counts, [1, 1]);
 });
 
 test('administrators sign in, add an editor and see the activity log', { timeout: 40_000 }, async (t) => {

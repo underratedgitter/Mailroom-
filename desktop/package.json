@@ -1,7 +1,7 @@
 {
   "name": "mailroom-desktop",
   "productName": "Mailroom",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "description": "Mailroom as a one-click desktop app for macOS and Windows",
   "author": "Mailroom",

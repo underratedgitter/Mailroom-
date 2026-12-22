@@ -30,8 +30,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
 
-const KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'EMAIL_FROM', 'SMTP_SECURE'];
-
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
 /** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
@@ -362,5 +360,3 @@ export function assertConfig(env = process.env, options = {}) {
   if (!problems.length) return;
   throw new Error(`Invalid configuration:\n    - ${problems.join('\n    - ')}`);
 }
-
-export { KEYS };

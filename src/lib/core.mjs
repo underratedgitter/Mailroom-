@@ -51,6 +51,7 @@ import { badRequest, errMsg, errCode } from './errors.mjs';
  *   shouldStop?: () => boolean,
  *   retryDelay?: number,
  *   mailboxFullDelays?: number[],
+ *   throttleDelays?: number[],
  * }} RunCampaignOptions
  */
 
@@ -1516,6 +1517,37 @@ export function createMailer(cfg = resolveSmtpConfig(), { inlineAssets } = {}) {
   return { cfg, getTransport, verify, send, close };
 }
 
+/**
+ * Token bucket for the gap between messages: a small list goes out at the
+ * chosen delay, a long one settles just under the hourly ceiling instead of
+ * racing to it and then stalling. The burst (a tenth of the ceiling, at least
+ * 10) and the refill (the rest) add up to at most `perHour` in an hour; a
+ * ceiling of 10 or less is left to the rate limiter.
+ * Gaps vary by up to a quarter so that messages do not leave in lockstep.
+ * @param {{ perHour?: number, delayMs: number, sentLastHour?: number, now?: () => number, random?: () => number }} options
+ * @returns {{ gap: () => number }} `gap` spends one message and returns the wait before the next
+ */
+export function createPacer({ perHour = 0, delayMs, sentLastHour = 0, now = Date.now, random = Math.random }) {
+  const burst = Math.max(10, Math.floor(perHour / 10));
+  const msPerToken = perHour > burst ? HOUR_MS / (perHour - burst) : 0;
+  let tokens = Math.max(0, burst - sentLastHour);
+  let refilledAt = now();
+  /** @param {number} ms */
+  const jitter = (ms) => ms * (0.75 + random() / 2);
+
+  return {
+    gap() {
+      if (!msPerToken) return jitter(delayMs);
+      const t = now();
+      tokens = Math.min(burst, tokens + (t - refilledAt) / msPerToken) - 1;
+      refilledAt = t;
+      // The next message needs one whole token.
+      const untilToken = tokens < 1 ? (1 - tokens) * msPerToken : 0;
+      return Math.max(jitter(delayMs), untilToken);
+    },
+  };
+}
+
 // ── Error classification ─────────────────────────────────────────────
 // Both take a send result `{ error, code?, responseCode? }` (or just the error
 // text). nodemailer's structured fields win: matching words in the message
@@ -1621,6 +1653,7 @@ async function sendCampaign({
   shouldStop = () => false,
   retryDelay = 5000,
   mailboxFullDelays = [HOUR_MS / 2, 2 * HOUR_MS],
+  throttleDelays = [60000, 300000],
 }) {
   /** @param {number} ms */
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1668,6 +1701,13 @@ async function sendCampaign({
       .map((e) => ({ at: e.at, domain: addressDomain(e.email) })),
   });
 
+  const hourAgo = Date.now() - HOUR_MS;
+  const pacer = createPacer({
+    perHour: limits.perHour,
+    delayMs,
+    sentLastHour: priorEntries.filter((e) => e.status === 'sent' && Date.parse(e.at) > hourAgo).length,
+  });
+
   let sent = 0, failed = 0, skipped = 0, suppressed = 0, stopped = false;
   // A broken link (network down, provider blocking the IP) fails every
   // recipient. Retrying each of them three times over a long list hammers the
@@ -1686,6 +1726,14 @@ async function sendCampaign({
 
   // A full mailbox goes to the back of the queue and is tried again later.
   const queue = recipients.map((rec, i) => ({ rec, i, deferrals: 0, notBefore: 0 }));
+
+  /** @param {string} email */
+  const paceNext = async (email) => {
+    const waitMs = pacer.gap();
+    // A low ceiling means minutes between messages: say so, or the run looks stuck.
+    if (waitMs >= 60000) onEvent({ type: 'throttle', email, waitMs, scope: 'pace' });
+    await pause(waitMs);
+  };
 
   recipientsLoop: for (let next = 0; next < queue.length && !stopped; next++) {
     if (shouldStop()) { stopped = true; break; }
@@ -1764,12 +1812,20 @@ async function sendCampaign({
         if (logPath) rmSync(`${logPath}.pending`);
         transportFailures = 0;
         queue.push({ rec, i, deferrals: deferrals + 1, notBefore: Date.now() + mailboxFullDelays[deferrals] });
-        if (delayMs) await pause(delayMs);
+        await paceNext(addr);
         continue recipientsLoop;
       }
       if (!isTransient(result) || attempt === 3) break;
       if (logPath) rmSync(`${logPath}.pending`);
-      await pause(attempt * retryDelay);
+      // 421: the server is shedding load or rate limiting this sender. Asking
+      // again within seconds makes that worse.
+      if (result.responseCode === 421) {
+        const waitMs = throttleDelays[attempt - 1];
+        onEvent({ type: 'throttle', email: addr, waitMs, scope: 'server' });
+        await pause(waitMs);
+      } else {
+        await pause(attempt * retryDelay);
+      }
       if (shouldStop()) break;
     }
 
@@ -1819,7 +1875,7 @@ async function sendCampaign({
       }
     }
 
-    if (next < queue.length - 1 && delayMs) await pause(delayMs);
+    if (next < queue.length - 1) await paceNext(addr);
   }
 
   const remaining = total - sent - failed - skipped - uncertain.length;
@@ -1840,8 +1896,9 @@ async function sendCampaign({
  *       (a skip's reason is 'already-sent', 'suppressed' or 'uncertain'; 'uncertain'
  *       means the server may have accepted the message, so it is neither retried
  *       nor mailed again on resume)
- *   { type: 'throttle', email, waitMs, scope }   waiting for a rate ceiling, or (scope
- *       'mailbox-full') to retry an address whose mailbox was over quota
+ *   { type: 'throttle', email, waitMs, scope }   waiting for a rate ceiling, or, by
+ *       scope: 'pace' spreads messages under the hourly ceiling, 'server' backs off after
+ *       a 421 reply, 'mailbox-full' retries an address whose mailbox was over quota
  *   { type: 'fatal', email, error }
  *   { type: 'done', summary }
  * @param {RunCampaignOptions} options

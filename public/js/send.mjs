@@ -104,6 +104,8 @@ const THROTTLE_SCOPE = {
 function throttleNote({ scope, waitMs }) {
   const minutes = Math.ceil(waitMs / 60000);
   if (scope === 'mailbox-full') return 'mailbox full, trying again in about ' + minutes + ' min';
+  if (scope === 'pace') return 'spacing messages to stay under the hourly ceiling, next in about ' + minutes + ' min';
+  if (scope === 'server') return 'the mail server asked us to slow down, trying again in about ' + minutes + ' min';
   return (THROTTLE_SCOPE[scope] || (scope + ' ceiling')) + ' reached, resuming in about ' + minutes + ' min';
 }
 

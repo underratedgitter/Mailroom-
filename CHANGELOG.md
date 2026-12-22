@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
+
 ## 2.2.0 (2026-12-18)
 
 - SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The pre-send review and the CLI warn when the From domain does not match the sign-in domain, so DMARC would likely fail, and when 5,000 or more messages would go out without one-click unsubscribe.
+
 ## 2.2.0 (2026-12-18)
 
 - SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.

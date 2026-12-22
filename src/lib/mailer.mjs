@@ -243,6 +243,61 @@ export function configIssue(cfg) {
   return unsubscribeUrlIssue(cfg.unsubscribeUrl) || publicUrlIssue(cfg.publicUrl || '');
 }
 
+const SECOND_LEVEL_SUFFIX = /^(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/;
+
+/**
+ * The domain DMARC's relaxed alignment compares ("mail.example.co.uk" →
+ * "example.co.uk"). Covers the common two-part suffixes, not the whole public
+ * suffix list: this only decides whether to show a warning.
+ * @param {string} domain
+ * @returns {string}
+ */
+function organizationalDomain(domain) {
+  const labels = domain.toLowerCase().split('.');
+  return labels.slice(SECOND_LEVEL_SUFFIX.test(labels.slice(-2).join('.')) ? -3 : -2).join('.');
+}
+
+const MAILBOX_PROVIDERS = new Set([
+  'aol.com', 'gmail.com', 'googlemail.com', 'hotmail.com', 'icloud.com', 'live.com', 'me.com', 'msn.com', 'outlook.com', 'yahoo.com',
+]);
+
+// Gmail and Yahoo ask bulk senders, from about this many messages a day, for
+// one-click unsubscribe.
+const BULK_SENDER_MESSAGES = 5000;
+
+/**
+ * Problems with the sender setup that make large providers reject or junk
+ * bulk mail although the SMTP server accepts it.
+ * @param {SmtpConfig} cfg
+ * @param {number} recipients how many messages the campaign would send
+ * @returns {{ code: string, message: string }[]}
+ */
+export function senderWarnings(cfg, recipients) {
+  const from = addressDomain(cfg.from);
+  if (cfg.isLocal || !from) return [];
+  /** @type {{ code: string, message: string }[]} */
+  const warnings = [];
+  const login = cfg.provider === 'smtp' ? addressDomain(cfg.user) : '';
+  if (login && organizationalDomain(login) !== organizationalDomain(from)) {
+    warnings.push({
+      code: 'sender-alignment',
+      message: `From uses ${from} but you sign in as ${login}. Unless your provider signs with DKIM for ${from}, DMARC fails and Gmail and Yahoo may reject the mail.`,
+    });
+  } else if (!login && MAILBOX_PROVIDERS.has(from)) {
+    warnings.push({
+      code: 'sender-alignment',
+      message: `From uses ${from}, which only that provider can sign for, so DMARC fails through another mail service. Send from a domain you control.`,
+    });
+  }
+  if (recipients >= BULK_SENDER_MESSAGES && !cfg.unsubscribeUrl && !(cfg.publicUrl && cfg.unsubscribeSecret)) {
+    warnings.push({
+      code: 'no-one-click',
+      message: `No one-click unsubscribe: Gmail and Yahoo require it from senders of about ${BULK_SENDER_MESSAGES.toLocaleString('en-US')} messages a day. Set MAILROOM_PUBLIC_URL or UNSUBSCRIBE_URL.`,
+    });
+  }
+  return warnings;
+}
+
 /**
  * `mailto:` link to the unsubscribe mailbox (UNSUBSCRIBE_MAILTO, else Reply-To, else From), or ''.
  * @param {SmtpConfig} cfg

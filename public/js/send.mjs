@@ -216,7 +216,7 @@ async function startSend() {
       review.uncertain ? review.uncertain + ' previously unconfirmed' : null,
     ].filter(Boolean);
     const missing = review.placeholders.filter((field) => field.status === 'missing').map((field) => '{{' + field.name + '}}');
-    const warnings = [...review.warnings.map((warning) => warning.message)];
+    const warnings = [...review.senderWarnings, ...review.warnings].map((warning) => warning.message);
     if (missing.length) warnings.push('Missing merge fields will be blank: ' + missing.join(', '));
     const ok = await confirmDialog({
       title: 'Send this campaign for real?',

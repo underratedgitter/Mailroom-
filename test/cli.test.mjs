@@ -154,6 +154,13 @@ test('preview says how many recipients the suppression list will hold back', asy
   assert.match(res.stdout, /suppressed\s+1 \(will skip\)/);
 });
 
+test('preview warns when the From domain does not match the sign-in domain', async () => {
+  const env = { SMTP_HOST: 'smtp.example.net', SMTP_USER: 'me@example.com', SMTP_PASS: 'p', EMAIL_FROM: 'desk@news.example.org' };
+  const res = await runCli(SEND_ARGS, { env });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /WARNING\s+From uses news\.example\.org but you sign in as example\.com/);
+});
+
 test('preview counts only the addresses of this list as already sent', async () => {
   const log = '{"email":"ghost@example.com","status":"sent","campaign":"c1"}\n{"email":"a@example.com","status":"sent","campaign":"c1"}\n';
   const res = await runCli([...SEND_ARGS, '--campaign', 'c1'], { files: { 'logs/sent.jsonl': log } });

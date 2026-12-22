@@ -101,6 +101,12 @@ const THROTTLE_SCOPE = {
   domain: 'domain send ceiling',
 };
 
+function throttleNote({ scope, waitMs }) {
+  const minutes = Math.ceil(waitMs / 60000);
+  if (scope === 'mailbox-full') return 'mailbox full, trying again in about ' + minutes + ' min';
+  return (THROTTLE_SCOPE[scope] || (scope + ' ceiling')) + ' reached, resuming in about ' + minutes + ' min';
+}
+
 function addLine({ n, tag, tagLabel, addr, note, bad = false }) {
   setHidden(ui.ledgerEmpty, true);
   const li = h('li', {},
@@ -305,7 +311,7 @@ export function listen(jobId, attempt = 0) {
         tag: 'run',
         tagLabel: 'wait',
         addr: data.email,
-        note: (THROTTLE_SCOPE[data.scope] || (data.scope + ' ceiling')) + ' reached, resuming in about ' + Math.ceil(data.waitMs / 60000) + ' min',
+        note: throttleNote(data),
       });
     } else if (data.type === 'fatal') {
       addLine({ n: '!!', tag: 'failed', tagLabel: 'halt', addr: data.email, note: data.error, bad: true });

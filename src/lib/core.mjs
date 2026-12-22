@@ -50,6 +50,7 @@ import { badRequest, errMsg, errCode } from './errors.mjs';
  *   onEvent?: (event: CampaignEvent) => void,
  *   shouldStop?: () => boolean,
  *   retryDelay?: number,
+ *   mailboxFullDelays?: number[],
  * }} RunCampaignOptions
  */
 
@@ -1543,6 +1544,28 @@ export function isTransient(failure) {
 const isRecipientStage = ({ code, command }) => command === 'RCPT TO' || (code === 'EENVELOPE' && command !== 'MAIL FROM');
 
 /**
+ * The RFC 3463 enhanced status that opens an SMTP reply ("5.7.1"), or ''.
+ * @param {FailureLike} failure
+ * @returns {string}
+ */
+const enhancedStatus = ({ response }) => /^[245]\d\d[ -]\s*([245]\.\d{1,3}\.\d{1,3})\b/.exec(String(response ?? ''))?.[1] ?? '';
+
+/**
+ * 5.7.x: the server refused the mail on policy (sender reputation, failed
+ * authentication, content), not because of the address.
+ * @param {FailureLike} failure
+ * @returns {boolean}
+ */
+export const isPolicyBlock = (failure) => enhancedStatus(failure).startsWith('5.7.');
+
+/**
+ * 4.2.2: the mailbox is over quota for now. It clears in hours, not seconds.
+ * @param {FailureLike} failure
+ * @returns {boolean}
+ */
+export const isMailboxFull = (failure) => enhancedStatus(failure) === '4.2.2';
+
+/**
  * The recipient's own server said the address cannot receive mail: 5.1.x (bad
  * destination) or 5.2.1 (mailbox disabled) in a permanent RCPT-stage reply.
  * @param {FailureLike} failure
@@ -1567,11 +1590,12 @@ const failureDetails = ({ error, responseCode }) => ({ error, ...(Number.isInteg
  */
 export function isFatal(failure) {
   /** @type {FailureLike} */
-  const { error, code, command } = typeof failure === 'object' && failure ? failure : { error: failure };
+  const { error, code, command, response } = typeof failure === 'object' && failure ? failure : { error: failure };
   if (code === 'EAUTH') return true;
   // "over quota" or "account disabled" in a RCPT reply (or in the address it
   // echoes) is about that recipient: halting would stop every resume on them.
   if (isRecipientStage({ code, command })) return false;
+  if (isPolicyBlock({ response })) return true;
   return /daily user sending limit|5\.4\.5|quota|account.*disabled|authentication/i.test(error || '');
 }
 
@@ -1596,6 +1620,7 @@ async function sendCampaign({
   onEvent = () => {},
   shouldStop = () => false,
   retryDelay = 5000,
+  mailboxFullDelays = [HOUR_MS / 2, 2 * HOUR_MS],
 }) {
   /** @param {number} ms */
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1649,16 +1674,30 @@ async function sendCampaign({
   // server and delays the real fix, so stop the run after a run of these.
   let transportFailures = 0;
   const MAX_TRANSPORT_FAILURES = 10;
+  // One recipient domain refusing on policy may be that domain's own rule.
+  // Several in a row, with nothing accepted in between, is about the sender.
+  /** @type {Set<string>} */
+  const policyBlockDomains = new Set();
+  const MAX_POLICY_BLOCK_DOMAINS = 3;
   /** @type {FailedRecipient[]} */
   const failures = [];
   /** @type {FailedRecipient[]} */
   const uncertain = [];
 
-  recipientsLoop: for (let i = 0; i < total && !stopped; i++) {
+  // A full mailbox goes to the back of the queue and is tried again later.
+  const queue = recipients.map((rec, i) => ({ rec, i, deferrals: 0, notBefore: 0 }));
+
+  recipientsLoop: for (let next = 0; next < queue.length && !stopped; next++) {
     if (shouldStop()) { stopped = true; break; }
 
-    const rec = recipients[i];
+    const { rec, i, deferrals, notBefore } = queue[next];
     const addr = rec._email;
+    const deferredMs = notBefore - Date.now();
+    if (deferredMs > 0) {
+      onEvent({ type: 'throttle', email: addr, waitMs: deferredMs, scope: 'mailbox-full' });
+      await pause(deferredMs);
+      if (shouldStop()) { stopped = true; break; }
+    }
 
     /** @param {string} reason */
     const skip = (reason) => {
@@ -1720,6 +1759,14 @@ async function sendCampaign({
         onEvent({ type: 'fatal', email: addr, error: result.error });
         break;
       }
+      if (isMailboxFull(result)) {
+        if (deferrals >= mailboxFullDelays.length) break;
+        if (logPath) rmSync(`${logPath}.pending`);
+        transportFailures = 0;
+        queue.push({ rec, i, deferrals: deferrals + 1, notBefore: Date.now() + mailboxFullDelays[deferrals] });
+        if (delayMs) await pause(delayMs);
+        continue recipientsLoop;
+      }
       if (!isTransient(result) || attempt === 3) break;
       if (logPath) rmSync(`${logPath}.pending`);
       await pause(attempt * retryDelay);
@@ -1730,6 +1777,7 @@ async function sendCampaign({
 
     if (result.success) {
       transportFailures = 0;
+      policyBlockDomains.clear();
       sent++;
       limiter.record(domain);
       finishAttempt({ status: 'sent', messageId: result.messageId || null });
@@ -1744,7 +1792,18 @@ async function sendCampaign({
       finishAttempt({ status, ...failureDetails(result) });
       onEvent({ type: 'progress', index: i + 1, total, status, email: addr, error: result.error, ...(bounced ? { reason: 'hard-bounce' } : {}) });
 
-      if (result.uncertain || isTransient(result)) {
+      if (isPolicyBlock(result)) policyBlockDomains.add(domain);
+      if (policyBlockDomains.size >= MAX_POLICY_BLOCK_DOMAINS) {
+        stopped = true;
+        onEvent({
+          type: 'fatal',
+          email: addr,
+          error: `${policyBlockDomains.size} recipient domains refused this mail on policy and none accepted it — stopped the run; check the sender's reputation, SPF, DKIM and DMARC before resuming: ${result.error}`,
+        });
+        break;
+      }
+
+      if (result.uncertain || (isTransient(result) && !isMailboxFull(result))) {
         transportFailures++;
         if (transportFailures >= MAX_TRANSPORT_FAILURES) {
           stopped = true;
@@ -1760,7 +1819,7 @@ async function sendCampaign({
       }
     }
 
-    if (i < total - 1 && delayMs) await pause(delayMs);
+    if (next < queue.length - 1 && delayMs) await pause(delayMs);
   }
 
   const remaining = total - sent - failed - skipped - uncertain.length;
@@ -1781,7 +1840,8 @@ async function sendCampaign({
  *       (a skip's reason is 'already-sent', 'suppressed' or 'uncertain'; 'uncertain'
  *       means the server may have accepted the message, so it is neither retried
  *       nor mailed again on resume)
- *   { type: 'throttle', email, waitMs, scope }   waiting for the hourly ceiling
+ *   { type: 'throttle', email, waitMs, scope }   waiting for a rate ceiling, or (scope
+ *       'mailbox-full') to retry an address whose mailbox was over quota
  *   { type: 'fatal', email, error }
  *   { type: 'done', summary }
  * @param {RunCampaignOptions} options

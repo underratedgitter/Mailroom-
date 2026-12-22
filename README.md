@@ -626,6 +626,13 @@ What stays with you, because it cannot be done from inside the app:
   sender or message stage) stop the run so the mailbox is not locked; a refusal
   of one recipient (an over-quota or disabled mailbox, an unknown user) only
   fails that recipient. 10 connection failures in a row stop the run too.
+- Policy blocks (`5.7.x`: sender reputation, SPF, DKIM or DMARC, content) stop
+  the run when your mail server reports them for the sender or the message, or
+  when three recipient domains refuse on policy and none accepts in between. Fix
+  the cause, then resume the campaign.
+- A full mailbox (`4.2.2`) is retried after the rest of the list, 30 minutes and
+  then 2 hours later. The campaign stays open while it waits; stop it to give up
+  on those addresses, which a resume tries again.
 - **Unconfirmed sends.** The SMTP socket timeout is 120 s. If the connection
   drops or times out after the message body was sent and before the server
   replied, the server may have accepted it, so Mailroom does not retry it: the

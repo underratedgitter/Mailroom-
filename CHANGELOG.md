@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Policy refusals (SMTP `5.7.x`) now stop a campaign instead of failing every remaining recipient, and a full mailbox (`4.2.2`) is retried 30 minutes and 2 hours later instead of three times within seconds.
+
 ## 2.2.0 (2026-12-18)
 
 - SMTP provider presets in Settings: choosing Gmail / Google Workspace, Microsoft 365 / Outlook, Fastmail, Postmark, SendGrid, Mailgun or Amazon SES fills in the host, port and TLS mode, with provider-specific credential hints. Custom hosts keep working as before.

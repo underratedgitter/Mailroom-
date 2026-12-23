@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   chmodSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -26,13 +27,13 @@ import {
   constants,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
 
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
-/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
+/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean, signupPath?: string, suppressionPath?: string }} ConfigProblemsOptions */
 /** @typedef {Record<string, string | undefined>} ConfigValues */
 /** @typedef {{ host: string, port: number | string, secure?: boolean, user: string, pass: string, from: string, replyTo: string, unsubscribeUrl: string, publicUrl?: string, maxPerHour: string, maxPerDomainPerHour?: string, maxPerDay?: string }} SmtpFileInput */
 
@@ -245,6 +246,35 @@ function signupProblem(env) {
 }
 
 /**
+ * Where a path really leads, whether or not the file exists yet. macOS and
+ * Windows file names ignore case by default, so case is folded there.
+ * @param {string} path
+ * @returns {string}
+ */
+function realFile(path) {
+  let real = resolve(path);
+  try {
+    real = realpathSync(real);
+  } catch {
+    try {
+      real = join(realpathSync(dirname(real)), basename(real));
+    } catch { /* no such folder: compare the path as written */ }
+  }
+  return process.platform === 'darwin' || process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/**
+ * Subscribers written to the do-not-email list would never be mailed again.
+ * @param {string} signupPath
+ * @param {string} suppressionPath
+ * @returns {string | null}
+ */
+function listCollisionProblem(signupPath, suppressionPath) {
+  if (realFile(signupPath) !== realFile(suppressionPath)) return null;
+  return `MAILROOM_SIGNUP_LIST points at the do-not-email list ${suppressionPath}: confirmed subscribers would be suppressed. Use a different file name`;
+}
+
+/**
  * Problems with the SMTP variables alone (what the CLI needs).
  * @param {ConfigValues} [env]
  * @returns {string[]}
@@ -334,7 +364,7 @@ function writableProblem({ label, path }, createDirectories) {
  * @param {ConfigProblemsOptions} [options]
  * @returns {string[]}
  */
-export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true } = {}) {
+export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true, signupPath, suppressionPath } = {}) {
   /** @type {(string | null)[]} */
   const problems = [
     portProblem(env, 'GUI_PORT', 0, ' (set it with --port or GUI_PORT)'),
@@ -347,6 +377,8 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
   for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));
+  // Last, so folders created above can be followed to where they really are.
+  if (signupPath && suppressionPath) problems.push(listCollisionProblem(signupPath, suppressionPath));
   return problems.filter(isProblem);
 }
 

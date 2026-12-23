@@ -74,6 +74,9 @@ const SUPPRESSION_PATH = defaultSuppressionPath();
 // Public signup is off unless a list is named (config.mjs checks the name).
 const SIGNUP_LIST = String(process.env.MAILROOM_SIGNUP_LIST || '').trim();
 const SIGNUP_PATH = SIGNUP_LIST ? join(DATA_DIR, SIGNUP_LIST) : '';
+// Shown where people sign up and confirm, and saved with each new subscriber.
+const SIGNUP_NOTICE = String(process.env.MAILROOM_SIGNUP_NOTICE || '').replace(/\s+/g, ' ').trim();
+const SIGNUP_NOTICE_HTML = SIGNUP_NOTICE ? `<p>${escapeHtml(SIGNUP_NOTICE)}</p>` : '';
 const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(STATE_ROOT, 'logs', 'schedule.json'));
 // A schedule that came due while the server was off is sent if it is at most
 // this late; later than that it is parked as "missed" for a human to decide.
@@ -404,6 +407,7 @@ const SIGNUP_FORM = (/** @type {string} */ action) => `<form method="POST" actio
   <p><label>Email address<input type="email" name="email" required maxlength="254" autocomplete="email"></label></p>
   <p><label>Name (optional)<input type="text" name="name" maxlength="100" autocomplete="name"></label></p>
   <p style="position:absolute;left:-9999px" aria-hidden="true"><label>Leave this empty<input type="text" name="website" tabindex="-1" autocomplete="off"></label></p>
+  ${SIGNUP_NOTICE_HTML}
   <button type="submit">Subscribe</button>
 </form>`;
 
@@ -508,14 +512,18 @@ async function handleSignup(req, res, url, kind) {
       title: 'Confirm your subscription',
       heading: 'Confirm your subscription?',
       message: `Subscribe <code>${escapeHtml(verified.email)}</code>.`,
-      form: tokenForm(pathname, token, 'Confirm subscription'),
+      // The form may have been on another site, so this is the page sure to have shown the notice.
+      form: SIGNUP_NOTICE_HTML + tokenForm(pathname, token, 'Confirm subscription'),
     });
   }
   // Suppression is checked again: the address may have opted out since it signed up.
   if (isSuppressed(SUPPRESSION_PATH, verified.email)) {
     return renderPage(res, 200, { title: 'Not added', heading: 'Not added', message: `<code>${escapeHtml(verified.email)}</code> is on the unsubscribe list, so it was not added.` });
   }
-  addSubscriber(SIGNUP_PATH, verified.email, verified.name);
+  addSubscriber(SIGNUP_PATH, verified.email, verified.name, new Date(), {
+    source: `${resolveSmtpConfig().publicUrl}/subscribe`,
+    notice: SIGNUP_NOTICE,
+  });
   return renderPage(res, 200, {
     title: 'Subscribed',
     heading: 'You are subscribed',
@@ -799,6 +807,8 @@ const configPaths = {
     { label: 'recipients folder', path: DATA_DIR },
     { label: 'suppression folder', path: dirname(SUPPRESSION_PATH) },
   ],
+  signupPath: SIGNUP_PATH,
+  suppressionPath: SUPPRESSION_PATH,
 };
 
 /** @param {string} host */

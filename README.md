@@ -347,9 +347,10 @@ form cannot be used to find out who is on the list. Submissions are limited
 to any one inbox, counting `+tag` and Gmail dot variants as one). These
 confirmation mails go through your SMTP account but are not counted by
 `MAX_PER_HOUR` and the other sending limits. Behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
-the real client. New lists get `email,name,subscribed` columns, the last one
-recording when consent was confirmed; an existing comma separated list keeps
-its own columns. Nothing in these pages tracks visitors.
+the real client. New lists get `email,name,subscribed,consent_source,consent_notice`
+columns: when consent was confirmed, the signup address it came through, and the
+`MAILROOM_SIGNUP_NOTICE` text shown on the form and the confirmation page. An
+existing list keeps its own columns and separator. Nothing in these pages tracks visitors.
 
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and
@@ -579,7 +580,8 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `UNSUBSCRIBE_MAILTO` | Reply-To, else From | Mailbox that receives "unsubscribe" mail |
 | `UNSUBSCRIBE_URL` | unset | External `https://` one-click endpoint you host; `{email}` is replaced (overrides `MAILROOM_PUBLIC_URL`) |
 | `MAILROOM_PUBLIC_URL` | unset | Public `https://` origin of this Mailroom server for signed one-click `/unsubscribe` links (works without logging in) |
-| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` |
+| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` and must not be the suppression list |
+| `MAILROOM_SIGNUP_NOTICE` | unset | Plain consent text shown above the Subscribe and Confirm buttons and saved with each subscriber on new signup lists |
 | `MAILROOM_UNSUBSCRIBE_SECRET` | generated in `logs/.unsubscribe-secret` | Explicit HMAC secret for signing `/unsubscribe` tokens across CLI and server restarts |
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |

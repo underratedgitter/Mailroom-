@@ -10,14 +10,17 @@
 // signup and a confirmation link cannot unsubscribe anyone.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { columnRoles, csvRowsToCsv, emailRe, parseRecipients } from './core.mjs';
+import { csvRow, csvTable } from './engine/recipients.mjs';
+import { errMsg } from './errors.mjs';
 
 export const CONFIRM_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_NAME_LENGTH = 100;
 const PURPOSE = 'mailroom-signup-confirm-v1';
+const NEW_LIST_COLUMNS = ['email', 'name', 'subscribed', 'consent_source', 'consent_notice'];
 
 /** @param {unknown} value */
 const cleanName = (value) => String(value ?? '').replace(/\p{Cc}+/gu, ' ').trim().slice(0, MAX_NAME_LENGTH);
@@ -95,35 +98,74 @@ function hasMember(raw, address) {
 }
 
 /**
- * Appends a confirmed subscriber to a comma separated list, creating it when
- * missing. An existing list keeps its own columns; the address and name go
- * where the email and name columns are, and the rest stay blank.
+ * @param {string} raw
+ * @returns {ReturnType<typeof csvTable>}
+ */
+function readTable(raw) {
+  try {
+    return csvTable(raw);
+  } catch (err) {
+    // Not the visitor's mistake: keep it a server error, so it is logged and not shown to them.
+    throw new Error(`Cannot read the signup list: ${errMsg(err)}`, { cause: err });
+  }
+}
+
+/**
+ * Replaces the list in one step, so a process that stops midway leaves either
+ * the old list or the new one, never half a row. Links are followed and the
+ * file keeps its permissions.
+ * @param {string} listPath
+ * @param {string | Buffer} content
+ */
+function replaceList(listPath, content) {
+  const exists = existsSync(listPath);
+  const target = exists ? realpathSync(listPath) : listPath;
+  const mode = exists ? statSync(target).mode & 0o777 : undefined;
+  const staging = `${target}.${process.pid}.tmp`;
+  try {
+    writeFileSync(staging, content, { mode });
+    if (mode !== undefined) chmodSync(staging, mode); // the umask may have narrowed it
+    renameSync(staging, target);
+  } catch (err) {
+    rmSync(staging, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Adds a confirmed subscriber to a list, creating it when missing. An existing
+ * list keeps its own columns and delimiter; the address and name go where the
+ * email and name columns are, and columns it does not share with a new list
+ * stay blank. Nothing here awaits, so confirmations handled by one server
+ * cannot interleave between the membership check and the write.
  * @param {string} listPath
  * @param {string} email
  * @param {string} [name]
  * @param {Date} [at]
+ * @param {{ source?: string, notice?: string }} [consent] where consent was given and the notice shown there
  * @returns {'added' | 'already'}
  */
-export function addSubscriber(listPath, email, name = '', at = new Date()) {
+export function addSubscriber(listPath, email, name = '', at = new Date(), { source = '', notice = '' } = {}) {
   const address = email.trim().toLowerCase();
-  const raw = existsSync(listPath) ? readFileSync(listPath, 'utf8') : '';
-  const record = { _email: address, _name: cleanName(name), _company: '', subscribed: at.toISOString() };
+  const bytes = existsSync(listPath) ? readFileSync(listPath) : Buffer.alloc(0);
+  const raw = bytes.toString('utf8');
+  const record = { _email: address, _name: cleanName(name), _company: '', subscribed: at.toISOString(), consent_source: source, consent_notice: notice };
 
   if (!raw.trim()) {
     mkdirSync(dirname(listPath), { recursive: true });
-    writeFileSync(listPath, csvRowsToCsv(['email', 'name', 'subscribed'], [record]));
+    replaceList(listPath, csvRowsToCsv(NEW_LIST_COLUMNS, [record]));
     return 'added';
   }
 
-  const header = raw.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0];
-  const columns = header.split(',').map((cell) => cell.trim().replace(/^"(.*)"$/, '$1').trim().toLowerCase());
+  const { delimiter, rows: [columns = []] } = readTable(raw);
   if (!columnRoles(columns).some((column) => column.role === 'email')) {
-    throw new Error('The signup list has no email column; it must be a comma separated CSV with an email header');
+    throw new Error('The signup list has no email column; it must be a CSV with an email header');
   }
   if (hasMember(raw, address)) return 'already';
 
-  const row = csvRowsToCsv(columns, [record]).split('\n')[1];
-  appendFileSync(listPath, `${raw.endsWith('\n') ? '' : '\n'}${row}\n`);
+  // The existing bytes are kept as they are, whatever encoding they are in.
+  const row = csvRow(columns, record, delimiter);
+  replaceList(listPath, Buffer.concat([bytes, Buffer.from(`${raw.endsWith('\n') ? '' : '\n'}${row}\n`)]));
   return 'added';
 }
 

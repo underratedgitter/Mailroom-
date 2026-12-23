@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configProblems } from '../src/lib/config.mjs';
 import { signUnsubscribeToken, verifyUnsubscribeToken } from '../src/lib/mailer.mjs';
 import { addSubscriber, mailboxKey, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
-import { get, startServer, wait } from './helpers/server.mjs';
+import { expectStartupFailure, get, startServer, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const SECRET = 'signup-secret-0123456789abcdef0123456789abcdef';
@@ -38,8 +38,10 @@ test('mailboxKey folds the spellings that reach one inbox', () => {
 test('addSubscriber creates the list, extends an existing one in its own columns, and never adds twice', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
   const fresh = join(dir, 'data', 'subscribers.csv');
-  assert.equal(addSubscriber(fresh, 'new@example.com', 'New Person', new Date(NOW)), 'added');
-  assert.equal(readFileSync(fresh, 'utf8'), 'email,name,subscribed\nnew@example.com,New Person,2026-12-12T12:00:00.000Z\n');
+  const consent = { source: `${PUBLIC}/subscribe`, notice: 'Weekly news, no "spam"' };
+  assert.equal(addSubscriber(fresh, 'new@example.com', 'New Person', new Date(NOW), consent), 'added');
+  assert.equal(readFileSync(fresh, 'utf8'), 'email,name,subscribed,consent_source,consent_notice\n'
+    + 'new@example.com,New Person,2026-12-12T12:00:00.000Z,https://mail.example.com/subscribe,"Weekly news, no ""spam"""\n');
   assert.equal(addSubscriber(fresh, 'NEW@example.com'), 'already');
 
   const own = join(dir, 'own.csv');
@@ -55,6 +57,74 @@ test('addSubscriber creates the list, extends an existing one in its own columns
   const nameless = join(dir, 'nameless.csv');
   writeFileSync(nameless, 'name,notes\nAnn,hi\n');
   assert.throws(() => addSubscriber(nameless, 'a@example.com'), /no email column/i);
+});
+
+test('addSubscriber follows the quoting and separator of an existing list', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const cases = {
+    'quoted.csv': ['"Company, legal","Email",name\n"Acme, Inc",old@example.com,Old\n', ',next@example.com,"Doe; Jane, Dr"\n'],
+    'semicolon.csv': ['name;"E-mail";subscribed\nOld;old@example.com;\n', '"Doe; Jane, Dr";next@example.com;2026-12-12T12:00:00.000Z\n'],
+    'tab.csv': ['email\tname\r\nold@example.com\tOld\r\n', 'next@example.com\tDoe; Jane, Dr\n'],
+    'semicolon-header-only.csv': ['email;name\n', 'next@example.com;"Doe; Jane, Dr"\n'],
+  };
+  for (const [file, [before, row]] of Object.entries(cases)) {
+    const path = join(dir, file);
+    writeFileSync(path, before);
+    assert.equal(addSubscriber(path, 'next@example.com', 'Doe; Jane, Dr', new Date(NOW), { source: 'x', notice: 'y' }), 'added', file);
+    assert.equal(readFileSync(path, 'utf8'), before + row, file);
+    assert.equal(addSubscriber(path, 'Next@example.com'), 'already', file);
+  }
+
+  const broken = join(dir, 'broken.csv');
+  writeFileSync(broken, 'email,name\nold@example.com,"Old\n');
+  assert.throws(() => addSubscriber(broken, 'next@example.com'), /cannot read the signup list/i);
+  assert.equal(readFileSync(broken, 'utf8'), 'email,name\nold@example.com,"Old\n');
+});
+
+test('addSubscriber replaces the list whole, keeping its bytes, permissions and link', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const real = join(dir, 'real.csv');
+  const before = Buffer.from('email,name\nold@example.com,Ren\xe9\n', 'latin1');
+  writeFileSync(real, before);
+  chmodSync(real, 0o600);
+  // A second name for the old file: writing in place would change it too.
+  linkSync(real, join(dir, 'snapshot.csv'));
+  const list = join(dir, 'list.csv');
+  symlinkSync(real, list);
+
+  assert.equal(addSubscriber(list, 'next@example.com', 'Next'), 'added');
+  assert.deepEqual(readFileSync(join(dir, 'snapshot.csv')), before, 'the old list is never edited in place');
+  assert.deepEqual(readFileSync(real), Buffer.concat([before, Buffer.from('next@example.com,Next\n')]));
+  assert.equal(statSync(real).mode & 0o777, 0o600);
+  assert.ok(lstatSync(list).isSymbolicLink());
+  assert.deepEqual(readdirSync(dir).sort(), ['list.csv', 'real.csv', 'snapshot.csv'], 'no staging file left behind');
+});
+
+test('the signup list cannot be the suppression list, however the path is written', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const data = join(dir, 'data');
+  mkdirSync(data);
+  symlinkSync(data, join(dir, 'alias'));
+  const check = (signupPath, suppressionPath) => configProblems({}, { signupPath, suppressionPath });
+  const list = join(data, 'people.csv');
+
+  assert.match(check(list, list).join(), /MAILROOM_SIGNUP_LIST .*do-not-email list/);
+  assert.equal(check(list, `${dir}/data/../data/people.csv`).length, 1);
+  assert.equal(check(list, join(dir, 'alias', 'people.csv')).length, 1, 'through a linked folder, before the file exists');
+  writeFileSync(list, 'email\n');
+  symlinkSync(list, join(dir, 'linked.csv'));
+  assert.equal(check(list, join(dir, 'linked.csv')).length, 1, 'through a linked file');
+  assert.deepEqual(check(list, join(data, 'suppressed.csv')), []);
+  assert.deepEqual(check('', list), [], 'signup off');
+});
+
+test('the server refuses to start when signups would land on the suppression list', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const result = await expectStartupFailure({
+    env: { MAILROOM_STATE_DIR: dir, SUPPRESSION_FILE: '', MAILROOM_SIGNUP_LIST: 'suppressed.csv', MAILROOM_PUBLIC_URL: PUBLIC },
+  });
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /MAILROOM_SIGNUP_LIST points at the do-not-email list/);
 });
 
 test('MAILROOM_SIGNUP_LIST must be a plain .csv name and needs a public URL', () => {
@@ -149,8 +219,8 @@ test('double opt-in: the form mails a link, and only confirming adds the address
   assert.equal(done.status, 200);
   assert.match(done.body, /subscription is confirmed/i);
   const rows = readFileSync(s.listPath, 'utf8').trim().split('\n');
-  assert.equal(rows[0], 'email,name,subscribed');
-  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-/);
+  assert.equal(rows[0], 'email,name,subscribed,consent_source,consent_notice');
+  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-[^,]+Z,https:\/\/mail\.example\.com\/subscribe,$/);
 
   const again = await s.confirm(tokenOf(link));
   assert.equal(again.status, 200);
@@ -162,6 +232,35 @@ test('double opt-in: the form mails a link, and only confirming adds the address
     body: JSON.stringify({ csv: 'data/subscribers.csv' }),
   }).then((r) => r.json());
   assert.deepEqual(roster.recipients.map((r) => r.email), ['reader@example.com']);
+});
+
+test('a burst of confirmations for one address adds one row', async (t) => {
+  const s = await signupServer(t);
+  const token = signConfirmToken('reader@example.com', SECRET);
+  const codes = (await Promise.all(Array.from({ length: 8 }, () => s.confirm(token)))).map((r) => r.status);
+  assert.deepEqual(codes, Array(8).fill(200));
+  assert.equal(readFileSync(s.listPath, 'utf8').match(/reader@example\.com/g).length, 1);
+});
+
+test('the signup notice is shown escaped on both pages and saved with the subscriber', async (t) => {
+  const s = await signupServer(t, { MAILROOM_SIGNUP_NOTICE: ' Weekly <b>news</b>\n& offers ' });
+  const shown = /<p>Weekly &lt;b&gt;news&lt;\/b&gt; &amp; offers<\/p>\s*(?:<form[^>]*><input[^>]*>)?<button type="submit">/;
+  assert.match((await get(s.server.base, '/subscribe', { host: HOST })).data, shown);
+  const token = signConfirmToken('reader@example.com', SECRET);
+  assert.match((await s.confirmPage(token)).data, shown);
+
+  assert.equal((await s.confirm(token)).status, 200);
+  assert.match(readFileSync(s.listPath, 'utf8'), /,https:\/\/mail\.example\.com\/subscribe,Weekly <b>news<\/b> & offers\n$/);
+});
+
+test('a list made before consent columns existed keeps its columns', async (t) => {
+  const s = await signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Weekly news' });
+  const before = 'email,name,subscribed\nold@example.com,Old,2026-01-01T00:00:00.000Z\n';
+  writeFileSync(s.listPath, before);
+  assert.equal((await s.confirm(signConfirmToken('reader@example.com', SECRET))).status, 200);
+  const after = readFileSync(s.listPath, 'utf8');
+  assert.ok(after.startsWith(before));
+  assert.match(after.slice(before.length), /^reader@example\.com,,20\d\d-[^,]+Z\n$/);
 });
 
 test('the response does not reveal whether an address is new, subscribed or suppressed', async (t) => {

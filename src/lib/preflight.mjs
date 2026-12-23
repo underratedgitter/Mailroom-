@@ -3,18 +3,16 @@
 // check must still load on the old versions it exists to reject.
 import net from 'node:net';
 
-const MIN_MAJOR = 20;
-const MIN_MINOR = 6;
+const MIN_MAJOR = 22;
 
 /**
  * @param {string} [version] a `process.versions.node` string
  * @returns {string | null} what to do, or null when this Node is new enough
  */
 export function nodeVersionProblem(version = process.versions.node) {
-  const [major, minor] = version.split('.').map(Number);
-  if (major > MIN_MAJOR || (major === MIN_MAJOR && minor >= MIN_MINOR)) return null;
+  if (Number(version.split('.')[0]) >= MIN_MAJOR) return null;
   return [
-    `Mailroom needs Node.js ${MIN_MAJOR}.${MIN_MINOR} or later, but this is Node.js ${version}.`,
+    `Mailroom needs Node.js ${MIN_MAJOR} or later, but this is Node.js ${version}.`,
     '  Install a current LTS from https://nodejs.org, or run Mailroom with Docker instead (see the README).',
   ].join('\n');
 }

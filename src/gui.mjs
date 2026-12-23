@@ -22,6 +22,7 @@ import { createLoginLimiter, createSessionStore, hashPassword, parseCookies, par
 import { defaultAuditPath } from './lib/audit.mjs';
 import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, normalizeUsername } from './lib/users.mjs';
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
+import { allowedTopics } from './lib/sns.mjs';
 import { errMsg, errCode, errStatus } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
 import { rel as relInScope } from './routes/templates.mjs';
@@ -874,6 +875,10 @@ function banner() {
     console.log('  password  stored in plaintext (MAILROOM_PASSWORD); switch to MAILROOM_PASSWORD_HASH: node src/lib/auth.mjs');
   }
   console.log(`  log       ${rel(LOG_PATH)}`);
+  if (String(process.env.MAILROOM_WEBHOOK_SECRET || '').trim()) {
+    const topics = allowedTopics().length;
+    console.log(`  webhook   on; Amazon SNS topics allowed: ${topics || 'any (list yours in MAILROOM_SNS_TOPIC_ARNS)'}`);
+  }
   if (!LOOPBACK) {
     if (!TLS_ON) console.log('  transport plain HTTP (MAILROOM_ALLOW_INSECURE=1)');
     console.log(AUTH_ON

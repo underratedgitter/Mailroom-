@@ -13,6 +13,7 @@
 - Campaign reports show unconfirmed deliveries, and sends without a campaign name are kept apart from a campaign named `(untagged)`. Exporting unnamed sends through the API now needs `untagged=1`.
 - Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
+- The bounce webhook checks Amazon's signature on every SNS message before acting on it, and `MAILROOM_SNS_TOPIC_ARNS` can limit which topics are accepted. The server needs outbound HTTPS to `sns.<region>.amazonaws.com`. Existing SNS set-ups keep working without new settings.
 
 ## 2.2.0 (2026-12-18)
 

@@ -1,10 +1,12 @@
 // Authenticated bounce & spam-complaint webhook receiver (/api/webhooks/bounces).
 // Accepts Mailroom, AWS SES (directly or through SNS), Postmark, Resend and SendGrid payloads.
 // Only confirmed permanent bounces and complaints update suppression.
+// SNS messages must also carry Amazon's own signature (see src/lib/sns.mjs).
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { addSuppressed, emailRe, loadSuppressed } from '../lib/core.mjs';
 import { httpError } from '../lib/errors.mjs';
+import { alreadyHandled, allowedTopics, confirmSnsSubscription, isSnsMessage, markHandled, verifySnsMessage } from '../lib/sns.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
@@ -107,51 +109,24 @@ function postmarkBounce(event) {
   return !type || bounceKind(type) === fromCode ? fromCode : 'unknown';
 }
 
-// Amazon SNS delivers SES notifications as an envelope whose `Message` is the
-// event as JSON text, after first asking the endpoint to confirm the
-// subscription by fetching a URL. That URL is fetched only if it is an https
-// SNS address: it comes from the request, so anything else would let a caller
-// aim this server at any host.
-const SNS_HOST = /^sns\.[a-z]{2}(?:-[a-z]+)+-\d\.amazonaws\.com(?:\.cn)?$/;
-
-/**
- * @param {unknown} value
- * @returns {URL | null} the URL when it is one SNS would send, else null
- */
-export function snsConfirmationUrl(value) {
+/** @param {string} text @returns {unknown} the event inside an SNS notification */
+function snsEvent(text) {
   try {
-    const url = new URL(String(value));
-    const ok = url.protocol === 'https:' && !url.username && !url.password && !url.port && SNS_HOST.test(url.hostname);
-    return ok ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Confirms an SNS subscription. Never follows redirects.
- * @param {URL} url
- * @param {typeof fetch} [fetchImpl]
- * @returns {Promise<boolean>}
- */
-export async function confirmSnsSubscription(url, fetchImpl = fetch) {
-  try {
-    const res = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-/** @param {unknown} item @returns {unknown} the event inside an SNS notification, else the item itself */
-function unwrapSns(item) {
-  const envelope = record(item);
-  if (envelope.Type !== 'Notification' || typeof envelope.Message !== 'string') return item;
-  try {
-    return JSON.parse(envelope.Message);
+    return JSON.parse(text);
   } catch {
     return {};
   }
+}
+
+// Each notice is logged once per run, so a campaign's bounces do not repeat it.
+/** @type {Set<string>} */
+const noticed = new Set();
+
+/** @param {string} key @param {string} text */
+function noticeOnce(key, text) {
+  if (noticed.has(key) || noticed.size >= 100) return;
+  noticed.add(key);
+  console.warn(`[sns] ${text}`);
 }
 
 /** @param {unknown} raw @returns {WebhookSignal} */
@@ -234,20 +209,45 @@ export const routes = [
         return fail(400, 'Invalid JSON body: expected an object or array');
       }
 
-      const envelope = /** @type {Record<string, unknown>} */ (parsed);
-      if (envelope.Type === 'SubscriptionConfirmation') {
-        const url = snsConfirmationUrl(envelope.SubscribeURL);
-        if (!url) return fail(400, 'SubscribeURL must be an https Amazon SNS address');
-        return (await confirmSnsSubscription(url))
-          ? json(200, { ok: true, subscribed: true })
-          : fail(502, 'Amazon SNS did not confirm the subscription');
+      /** @type {import('../lib/sns.mjs').SnsMessage | null} */
+      let sns = null;
+      if (isSnsMessage(parsed)) {
+        const result = await verifySnsMessage(parsed);
+        if (!result.ok) {
+          console.warn(`[sns] message refused (${result.status}): ${result.error}`);
+          return fail(result.status, result.error);
+        }
+        sns = result.message;
+        if (!allowedTopics().length) {
+          noticeOnce(sns.topicArn, `accepting ${sns.topicArn}: any Amazon SNS topic is accepted until MAILROOM_SNS_TOPIC_ARNS lists the allowed ones`);
+        }
+        if (alreadyHandled(sns)) return json(200, { ok: true, duplicate: true });
+        if (sns.type === 'SubscriptionConfirmation' && sns.subscribeUrl) {
+          if (!await confirmSnsSubscription(sns.subscribeUrl)) {
+            console.warn(`[sns] Amazon did not confirm the subscription to ${sns.topicArn}`);
+            return fail(502, 'Amazon SNS did not confirm the subscription');
+          }
+          markHandled(sns);
+          console.log(`[sns] subscription to ${sns.topicArn} confirmed`);
+          return json(200, { ok: true, subscribed: true });
+        }
+        if (sns.type === 'UnsubscribeConfirmation') {
+          console.warn(`[sns] this server was unsubscribed from ${sns.topicArn}: its bounces and complaints no longer arrive`);
+        }
+      } else if (String(req.headers['x-amz-sns-rawdelivery'] || '').toLowerCase() === 'true') {
+        // Raw delivery drops the envelope, and with it the signature and the topic.
+        if (allowedTopics().length) {
+          console.warn('[sns] message refused (403): raw message delivery is on, so the topic cannot be checked');
+          return fail(403, 'Turn off raw message delivery for this SNS subscription: raw messages carry no signature or topic to check');
+        }
+        noticeOnce('raw', 'raw message delivery is on for a subscription: its messages carry no Amazon signature and rely on the shared secret alone');
       }
 
-      const items = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(/** @type {Record<string, unknown>} */ (parsed).events)
-          ? /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (parsed).events)
-          : [parsed];
+      const batch = /** @type {Record<string, unknown>} */ (parsed).events;
+      /** @type {unknown[]} */
+      let items = Array.isArray(parsed) ? parsed : Array.isArray(batch) ? batch : [parsed];
+      if (sns) items = [sns.type === 'Notification' ? snsEvent(sns.message) : {}];
+      else if (items.some(isSnsMessage)) return fail(400, 'SNS messages must be sent one at a time, as Amazon sends them');
 
       /** @type {string[]} */
       const hardBounces = [];
@@ -256,7 +256,7 @@ export const routes = [
       let ignoredSoft = 0;
       let ignoredUnknown = 0;
       for (const item of items) {
-        const signal = extractSignal(unwrapSns(item));
+        const signal = extractSignal(item);
         if (signal.kind === 'soft') ignoredSoft += signal.addresses.length || 1;
         else if (!signal.addresses.length || signal.kind === 'unknown') ignoredUnknown++;
         else if (signal.kind === 'hard') hardBounces.push(...signal.addresses);
@@ -270,6 +270,7 @@ export const routes = [
         ? addSuppressed(state.suppressionPath, complaints, 'complaint', { createParent: false })
         : { added: [], already: [] };
 
+      if (sns) markHandled(sns);
       return json(200, {
         ok: true,
         added: [...new Set([...bounceRes.added, ...complaintRes.added])],

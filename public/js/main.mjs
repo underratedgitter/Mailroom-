@@ -131,6 +131,7 @@ function renderWizard() {
 }
 
 function setStep(n, { focus = false } = {}) {
+  state.stepChosen = true;
   state.step = Math.min(STEPS.length, Math.max(1, Number(n) || 1));
   renderWizard();
   window.scrollTo(0, 0);
@@ -353,7 +354,7 @@ async function boot() {
       loadQueue(),
       loadHealth(),
     ]);
-    state.step = firstStep();
+    if (!state.stepChosen) state.step = firstStep();
     renderWizard();
     await resumeActiveJob({ quiet: true });
   } catch (err) {

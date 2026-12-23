@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Policy refusals (SMTP `5.7.x`) now stop a campaign instead of failing every remaining recipient, and a full mailbox (`4.2.2`) is retried 30 minutes and 2 hours later instead of three times within seconds.
+- Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
 
 ## 2.2.0 (2026-12-18)
 

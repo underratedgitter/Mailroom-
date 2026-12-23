@@ -18,17 +18,17 @@ const occupy = (port) => new Promise((resolve, reject) => {
   server.listen(port, '127.0.0.1', () => resolve(server));
 });
 
-test('nodeVersionProblem accepts Node 20.6 and later', () => {
-  for (const version of ['20.6.0', '20.19.4', '22.0.0', '24.22.1']) {
+test('nodeVersionProblem accepts Node 22 and later', () => {
+  for (const version of ['22.0.0', '22.20.1', '24.22.1']) {
     assert.equal(nodeVersionProblem(version), null, version);
   }
 });
 
 test('nodeVersionProblem tells an old Node user what to do', () => {
-  for (const version of ['18.20.4', '20.5.1', '16.0.0']) {
+  for (const version of ['18.20.4', '20.19.4', '21.7.3']) {
     const message = nodeVersionProblem(version);
     assert.match(message ?? '', new RegExp(`Node\\.js ${version.replaceAll('.', '\\.')}`), version);
-    assert.match(message ?? '', /20\.6 or later/);
+    assert.match(message ?? '', /22 or later/);
     assert.match(message ?? '', /docker/i);
   }
 });

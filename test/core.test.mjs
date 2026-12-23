@@ -26,6 +26,7 @@ import {
   runCampaign,
   emailRe,
   createMailer,
+  createPacer,
   defaultLogPath,
   linkWarnings,
   defaultSuppressionPath,
@@ -503,6 +504,139 @@ async function attemptsFor(failure) {
   return { attempts, summary };
 }
 
+/** Runs `addresses` against `reply(address, attempt)`, logging to a temporary file. */
+async function runReplies(addresses, reply, options = {}) {
+  const dir = workDir();
+  const calls = [];
+  const events = [];
+  try {
+    const logPath = join(dir, 'sent.jsonl');
+    const summary = await runCampaign({
+      recipients: addresses.map(recipient),
+      templateHtml: 'x',
+      subjectTemplate: 'x',
+      delayMs: 0,
+      retryDelay: 1,
+      suppressionPath: join(dir, 'suppressed.csv'),
+      logPath,
+      onEvent: (event) => events.push(event),
+      ...options,
+      mailer: {
+        send: async ({ to }) => {
+          calls.push(to);
+          return reply(to, calls.filter((address) => address === to).length);
+        },
+      },
+    });
+    return { summary, calls, events, log: readLog(logPath) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const smtpReply = (response, command = 'RCPT TO') => ({
+  success: false,
+  uncertain: false,
+  error: response,
+  response,
+  responseCode: Number(response.slice(0, 3)),
+  code: command === 'RCPT TO' ? 'EENVELOPE' : 'EMESSAGE',
+  command,
+});
+const accepted = { success: true, messageId: '<id@b.co>' };
+
+test('a policy block on the message stops the campaign at once', async () => {
+  const { summary, calls, events } = await runReplies(['a@a.co', 'b@b.co'], () => smtpReply('550-5.7.26 Unauthenticated email is not accepted', 'DATA'));
+  assert.deepEqual(calls, ['a@a.co']);
+  assert.deepEqual([summary.stopped, summary.failed, summary.remaining], [true, 1, 1]);
+  assert.equal(events.filter((event) => event.type === 'fatal').length, 1);
+});
+
+test('policy refusals from three recipient domains stop the campaign, one domain alone does not', async () => {
+  const blocked = () => smtpReply('550 5.7.1 Blocked by policy');
+  const many = await runReplies(['a@a.co', 'b@b.co', 'c@c.co', 'd@d.co'], blocked);
+  assert.deepEqual(many.calls, ['a@a.co', 'b@b.co', 'c@c.co']);
+  assert.deepEqual([many.summary.stopped, many.summary.remaining], [true, 1]);
+  assert.match(many.events.find((event) => event.type === 'fatal').error, /policy/);
+
+  const oneDomain = await runReplies(['a@a.co', 'b@a.co', 'c@a.co', 'd@a.co'], blocked);
+  assert.deepEqual([oneDomain.summary.stopped, oneDomain.summary.failed], [false, 4]);
+
+  const accepting = await runReplies(['a@a.co', 'b@b.co', 'ok@ok.co', 'c@c.co', 'd@d.co'], (to) => (to === 'ok@ok.co' ? accepted : blocked()));
+  assert.deepEqual([accepting.summary.stopped, accepting.summary.sent, accepting.summary.failed], [false, 1, 4]);
+});
+
+test('a full mailbox is retried after the rest of the list', async () => {
+  const { summary, calls, events, log } = await runReplies(
+    ['full@a.co', 'b@b.co'],
+    (to, attempt) => (to === 'full@a.co' && attempt < 3 ? smtpReply('452-4.2.2 The recipient is out of storage') : accepted),
+    { mailboxFullDelays: [1000, 100] },
+  );
+  assert.deepEqual(calls, ['full@a.co', 'b@b.co', 'full@a.co', 'full@a.co']);
+  assert.deepEqual([summary.sent, summary.failed, summary.remaining], [2, 0, 0]);
+  assert.deepEqual(events.filter((event) => event.type === 'throttle').map(({ email, scope }) => [email, scope]), [['full@a.co', 'mailbox-full'], ['full@a.co', 'mailbox-full']]);
+  assert.deepEqual(log.map(({ email, status }) => [email, status]), [['b@b.co', 'sent'], ['full@a.co', 'sent']]);
+});
+
+test('a mailbox that stays full fails once, and stopping the wait leaves it for a resume', async () => {
+  const full = () => smtpReply('452 4.2.2 Mailbox full');
+  const gaveUp = await runReplies(['full@a.co'], full, { mailboxFullDelays: [1, 1] });
+  assert.equal(gaveUp.calls.length, 3);
+  assert.deepEqual([gaveUp.summary.failed, gaveUp.summary.stopped, gaveUp.log.length], [1, false, 1]);
+
+  let stop = false;
+  const stopped = await runReplies(['full@a.co'], full, {
+    onEvent: (event) => { if (event.type === 'throttle') stop = true; },
+    shouldStop: () => stop,
+  });
+  assert.equal(stopped.calls.length, 1);
+  assert.deepEqual([stopped.summary.stopped, stopped.summary.remaining, stopped.log.length], [true, 1, 0]);
+});
+
+test('a 421 reply pauses the campaign for the long throttle delay before each retry', async () => {
+  const { summary, calls, events } = await runReplies(
+    ['a@a.co'],
+    (_to, attempt) => (attempt < 3 ? smtpReply('421 4.7.0 Too many messages, slow down') : accepted),
+    { throttleDelays: [30, 60] },
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(summary.sent, 1);
+  assert.deepEqual(events.filter((event) => event.type === 'throttle').map(({ scope, waitMs }) => [scope, waitMs]), [['server', 30], ['server', 60]]);
+});
+
+test('a low hourly ceiling spaces the messages and says so', async () => {
+  let stop = false;
+  const events = [];
+  const { summary } = await runReplies(Array.from({ length: 12 }, (_, i) => `r${i}@a.co`), () => accepted, {
+    limits: { perHour: 20, perDomainPerHour: 0 },
+    onEvent: (event) => { events.push(event); if (event.type === 'throttle') stop = true; },
+    shouldStop: () => stop,
+  });
+  assert.deepEqual([summary.sent, summary.remaining], [10, 2]);
+  assert.equal(events.find((event) => event.type === 'throttle').scope, 'pace');
+});
+
+test('the pacer bursts at the chosen delay, then spreads messages under the hourly ceiling', () => {
+  let now = 0;
+  const pacer = createPacer({ perHour: 100, delayMs: 1000, now: () => now, random: () => 0.5 });
+  const sentAt = [];
+  while (now < 3 * 3600000) {
+    sentAt.push(now);
+    now += pacer.gap();
+  }
+  assert.equal(sentAt[5] - sentAt[4], 1000);
+  assert.equal(Math.round(sentAt[60] - sentAt[59]), 40000);
+  for (const start of sentAt) {
+    assert.ok(sentAt.filter((at) => at >= start && at < start + 3600000).length <= 100, `more than 100 in the hour from ${start}`);
+  }
+});
+
+test('the pacer counts messages already sent this hour, varies the gap, and has no pace without a ceiling', () => {
+  const resumed = createPacer({ perHour: 100, delayMs: 0, sentLastHour: 50, now: () => 0 });
+  assert.ok(resumed.gap() >= 40000);
+  const gapFor = (random) => createPacer({ perHour: 0, delayMs: 4000, now: () => 0, random: () => random }).gap();
+  assert.deepEqual([gapFor(0), gapFor(0.5), gapFor(1)], [3000, 4000, 5000]);
+});
+
 test('a permanent rejection is not retried because the address echoed in it contains "rate" or "421"', async () => {
   const echoed = 'Recipient rate421@example.com rejected: no such user';
   assert.equal((await attemptsFor({ error: echoed, responseCode: 550 })).attempts, 1);
@@ -625,6 +759,8 @@ async function campaignAgainstSink({ sink: sinkOptions, addresses, run = {} }) {
       subjectTemplate: 'x',
       delayMs: 0,
       retryDelay: 1,
+      mailboxFullDelays: [1, 1],
+      throttleDelays: [1, 1],
       limits: { perHour: 0, perDomainPerHour: 0 },
       mailer,
       logPath,

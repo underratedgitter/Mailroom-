@@ -3,6 +3,10 @@
 ## Unreleased
 
 - The pre-send review and the CLI warn when the From domain does not match the sign-in domain, so DMARC would likely fail, and when 5,000 or more messages would go out without one-click unsubscribe.
+- Node.js 22 or later is required. Node.js 20 reached end of life in April 2026.
+- Policy refusals (SMTP `5.7.x`) now stop a campaign instead of failing every remaining recipient, and a full mailbox (`4.2.2`) is retried 30 minutes and 2 hours later instead of three times within seconds.
+- Long campaigns are spread across the hour to stay under `MAX_PER_HOUR` instead of reaching it and stalling, gaps between messages vary slightly, and a `421` reply pauses the run for 1 and then 5 minutes.
+- Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
 
 ## 2.2.0 (2026-12-18)
 

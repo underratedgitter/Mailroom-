@@ -132,6 +132,7 @@ export const state = {
   previewMobile: false,
   previewDark: false,
   step: 1, // which step of the send flow is showing
+  stepChosen: false, // the user picked a step, so loading must not move them
   composeTab: 'message',
   studioPath: '',
   studioDirty: false,

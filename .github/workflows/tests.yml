@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Lower bound is the engines range in package.json (>=20.6).
-        node-version: ['20', '22', '24']
+        # Lower bound is the engines range in package.json (>=22).
+        node-version: ['22', '24']
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

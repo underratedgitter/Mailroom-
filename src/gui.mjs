@@ -24,10 +24,10 @@ import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, no
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
 import { errMsg, errCode, errStatus, httpError } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
-import { rel as relInScope } from './routes/templates.mjs';
+import { BUNDLED_TEMPLATES, rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
 import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy } from './routes/schedule.mjs';
-import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -867,7 +867,12 @@ function prepareServer(host) {
   assertBindingIsSafe(host);
   if (STATE_ROOT !== ROOT) {
     mkdirSync(STATE_ROOT, { recursive: true, mode: 0o700 });
-    cpSync(join(ROOT, 'templates'), TEMPLATE_DIR, { recursive: true, force: false });
+    mkdirSync(TEMPLATE_DIR, { recursive: true });
+    // Only the bundled files: any others belong to a Mailroom running in the
+    // install folder, which may save or delete them during the copy.
+    for (const name of readdirSync(join(ROOT, 'templates')).filter((file) => BUNDLED_TEMPLATES.has(file))) {
+      cpSync(join(ROOT, 'templates', name), join(TEMPLATE_DIR, name), { force: false });
+    }
   }
   assertConfig(process.env, configPaths);
 }

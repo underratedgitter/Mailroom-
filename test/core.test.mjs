@@ -26,6 +26,7 @@ import {
   runCampaign,
   emailRe,
   createMailer,
+  createPacer,
   defaultLogPath,
   linkWarnings,
   defaultSuppressionPath,
@@ -591,6 +592,51 @@ test('a mailbox that stays full fails once, and stopping the wait leaves it for 
   assert.deepEqual([stopped.summary.stopped, stopped.summary.remaining, stopped.log.length], [true, 1, 0]);
 });
 
+test('a 421 reply pauses the campaign for the long throttle delay before each retry', async () => {
+  const { summary, calls, events } = await runReplies(
+    ['a@a.co'],
+    (_to, attempt) => (attempt < 3 ? smtpReply('421 4.7.0 Too many messages, slow down') : accepted),
+    { throttleDelays: [30, 60] },
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(summary.sent, 1);
+  assert.deepEqual(events.filter((event) => event.type === 'throttle').map(({ scope, waitMs }) => [scope, waitMs]), [['server', 30], ['server', 60]]);
+});
+
+test('a low hourly ceiling spaces the messages and says so', async () => {
+  let stop = false;
+  const events = [];
+  const { summary } = await runReplies(Array.from({ length: 12 }, (_, i) => `r${i}@a.co`), () => accepted, {
+    limits: { perHour: 20, perDomainPerHour: 0 },
+    onEvent: (event) => { events.push(event); if (event.type === 'throttle') stop = true; },
+    shouldStop: () => stop,
+  });
+  assert.deepEqual([summary.sent, summary.remaining], [10, 2]);
+  assert.equal(events.find((event) => event.type === 'throttle').scope, 'pace');
+});
+
+test('the pacer bursts at the chosen delay, then spreads messages under the hourly ceiling', () => {
+  let now = 0;
+  const pacer = createPacer({ perHour: 100, delayMs: 1000, now: () => now, random: () => 0.5 });
+  const sentAt = [];
+  while (now < 3 * 3600000) {
+    sentAt.push(now);
+    now += pacer.gap();
+  }
+  assert.equal(sentAt[5] - sentAt[4], 1000);
+  assert.equal(Math.round(sentAt[60] - sentAt[59]), 40000);
+  for (const start of sentAt) {
+    assert.ok(sentAt.filter((at) => at >= start && at < start + 3600000).length <= 100, `more than 100 in the hour from ${start}`);
+  }
+});
+
+test('the pacer counts messages already sent this hour, varies the gap, and has no pace without a ceiling', () => {
+  const resumed = createPacer({ perHour: 100, delayMs: 0, sentLastHour: 50, now: () => 0 });
+  assert.ok(resumed.gap() >= 40000);
+  const gapFor = (random) => createPacer({ perHour: 0, delayMs: 4000, now: () => 0, random: () => random }).gap();
+  assert.deepEqual([gapFor(0), gapFor(0.5), gapFor(1)], [3000, 4000, 5000]);
+});
+
 test('a permanent rejection is not retried because the address echoed in it contains "rate" or "421"', async () => {
   const echoed = 'Recipient rate421@example.com rejected: no such user';
   assert.equal((await attemptsFor({ error: echoed, responseCode: 550 })).attempts, 1);
@@ -714,6 +760,7 @@ async function campaignAgainstSink({ sink: sinkOptions, addresses, run = {} }) {
       delayMs: 0,
       retryDelay: 1,
       mailboxFullDelays: [1, 1],
+      throttleDelays: [1, 1],
       limits: { perHour: 0, perDomainPerHour: 0 },
       mailer,
       logPath,

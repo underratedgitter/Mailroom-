@@ -620,8 +620,12 @@ What stays with you, because it cannot be done from inside the app:
   and the browser, or two CLIs, cannot send from the same log together. A lock
   left by a process that is gone is taken over automatically; if a pid is
   reused by something unrelated, delete the lock file named in the message.
-- 4 s between messages by default (and at most `MAX_PER_HOUR` per hour), one message in flight at a time over a
-  pooled SMTP connection, retries with backoff on transient errors.
+- About 4 s between messages by default, varied by up to a quarter, one message
+  in flight at a time over a pooled SMTP connection. After a first burst of a
+  tenth of `MAX_PER_HOUR` (at least 10), messages are spread to stay under that ceiling
+  (about 8 s apart at the default 500) instead of reaching it and stalling.
+- Retries with backoff on transient errors. After a `421` reply, the server
+  asking for less traffic, the retries wait 1 and then 5 minutes.
 - Quota, `5.4.5` and authentication errors reported for the account (sign-in,
   sender or message stage) stop the run so the mailbox is not locked; a refusal
   of one recipient (an over-quota or disabled mailbox, an unknown user) only

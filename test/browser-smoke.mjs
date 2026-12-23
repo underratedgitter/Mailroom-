@@ -2,19 +2,37 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { firefox, webkit } from 'playwright';
 import { startServer } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
+
+// Starting a browser and opening its first page can take longer than a whole
+// test on a busy machine. Do both once, before any test's time limit starts.
+/** @type {Map<import('playwright').BrowserType, import('playwright').Browser>} */
+const browsers = new Map();
+before(async () => {
+  for (const engine of [firefox, webkit]) {
+    const browser = await engine.launch();
+    browsers.set(engine, browser);
+    await (await browser.newPage()).close();
+  }
+});
+after(() => Promise.all([...browsers.values()].map((browser) => browser.close())));
+
+/** A page in its own context, closed when the test ends. */
+async function openPage(t, options = {}, engine = firefox) {
+  const page = await browsers.get(engine).newPage(options);
+  t.after(() => page.close());
+  return page;
+}
 
 test('a step chosen while the page is still loading stays open', { timeout: 30_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-step-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   page.setDefaultTimeout(15_000);
   /** @type {() => void} */
   let release = () => {};
@@ -33,9 +51,7 @@ test('uploading an image preserves unsaved template edits', { timeout: 30_000 },
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   // Report the stalled action before the test runner cancels the entire flow.
   page.setDefaultTimeout(15_000);
   await page.goto(server.base);
@@ -70,9 +86,7 @@ test('the visual editor builds, saves and reopens an escaped, link-safe email', 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   await page.goto(server.base);
   await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
   await page.locator('#templateUpload').setInputFiles({ name: 'visual.html', mimeType: 'text/html', buffer: Buffer.from('<p>Plain HTML</p>') });
@@ -126,11 +140,9 @@ for (const engine of [firefox, webkit]) {
       EMAIL_FROM: 'Mailroom Smoke <news@example.test>',
     } });
     t.after(() => server.stop());
-    const browser = await engine.launch();
-    t.after(() => browser.close());
-    t.diagnostic(`${engine.name()} ${browser.version()}`);
+    t.diagnostic(`${engine.name()} ${browsers.get(engine).version()}`);
 
-    const page = await browser.newPage({ timezoneId: 'UTC' });
+    const page = await openPage(t, { timezoneId: 'UTC' }, engine);
     page.setDefaultTimeout(10_000);
     await page.goto(`${server.base}/#/recipients`);
     await page.getByRole('tab', { name: 'Paste', exact: true }).click();
@@ -180,9 +192,7 @@ test('a first-run Recipients page offers the example list', { timeout: 30_000 },
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   await page.goto(server.base + '/#/recipients');
 
   const example = page.getByRole('button', { name: 'Try the two-address example list' });
@@ -201,9 +211,7 @@ test('the send flow walks mailbox, message, recipients and send one step at a ti
     MAILROOM_STATE_DIR: dir, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'news@example.test',
   } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ colorScheme: 'dark' });
+  const page = await openPage(t, { colorScheme: 'dark' });
   await page.goto(server.base);
   await page.locator('#wizardCount').filter({ hasText: 'Step 2 of 4' }).waitFor();
 
@@ -269,9 +277,7 @@ test('the send flow walks mailbox, message, recipients and send one step at a ti
 test('reconnecting to a campaign replays each progress record once', { timeout: 30_000 }, async (t) => {
   const server = await startServer();
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   await page.goto(server.base);
   await page.route('**/api/jobs/active', route => route.fulfill({ json: { jobId: 'fixture' } }));
   const counts = await page.evaluate(async () => {
@@ -307,9 +313,7 @@ test('administrators sign in, add an editor and see the activity log', { timeout
   t.after(() => rm(dir, { recursive: true, force: true }));
   const server = await startServer({ dir, env: { MAILROOM_PASSWORD: 'first-admin-pass' } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
 
   await page.goto(server.base + '/login.html');
   assert.equal(await page.locator('#username').inputValue(), 'admin');
@@ -326,7 +330,7 @@ test('administrators sign in, add an editor and see the activity log', { timeout
   await page.locator('#teamBody tr', { hasText: 'edith' }).waitFor();
   await page.locator('#auditBody tr', { hasText: 'user.created' }).waitFor();
 
-  const editor = await browser.newPage();
+  const editor = await openPage(t);
   await editor.goto(server.base + '/login.html');
   await editor.locator('#username').fill('edith');
   await editor.locator('#password').fill('editor-pass-123');
@@ -346,9 +350,7 @@ test('a segment combines saved lists and narrows them by tag', { timeout: 30_000
   await writeFile(join(dir, 'data', 'event.csv'), 'email,name,tags\ncy@example.test,Cy,vip\ndee@example.test,Dee,vip;press\neve@example.test,Eve,\n');
   const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
   t.after(() => server.stop());
-  const browser = await firefox.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await openPage(t);
   page.setDefaultTimeout(10_000);
   await page.goto(server.base + '/#/recipients');
 
@@ -364,4 +366,28 @@ test('a segment combines saved lists and narrows them by tag', { timeout: 30_000
   assert.equal(await page.locator('#rosterList').getByText('bob@example.test', { exact: true }).count(), 0);
   assert.equal(await page.locator('#rosterSource').textContent(), 'customers.csv, event.csv');
   assert.equal(await page.locator('#segmentSummary').textContent(), 'Segment: +1 more list, tagged vip');
+});
+
+test('campaign reports count unconfirmed deliveries and keep unnamed sends apart', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-reports-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const at = '2026-12-01T00:00:00Z';
+  await writeFile(join(dir, 'sent.jsonl'), [
+    { email: 'a@example.test', status: 'sent', campaign: '(untagged)', at },
+    { email: 'b@example.test', status: 'uncertain', campaign: '(untagged)', at },
+    { email: 'c@example.test', status: 'uncertain', campaign: '(untagged)', at },
+    { email: 'd@example.test', status: 'sent', campaign: null, at: '2026-11-01T00:00:00Z' },
+  ].map((entry) => JSON.stringify(entry) + '\n').join(''));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const page = await openPage(t);
+  await page.goto(server.base + '/#/overview');
+  const rows = page.locator('#campaignsBody tr');
+  await rows.nth(1).waitFor();
+  assert.deepEqual(await rows.locator('td.num').allTextContents(), ['1', '0', '0', '1', '0', '0']);
+  assert.equal(await rows.nth(0).getByText('2 unconfirmed', { exact: true }).isVisible(), true);
+  assert.equal(await rows.nth(1).getByText('unconfirmed').isVisible(), false);
+  assert.match(await rows.nth(1).locator('.queue__meta').textContent(), /No campaign name/);
+  assert.match(await rows.nth(1).getByRole('link', { name: 'Sent' }).getAttribute('href'), /untagged=1/);
+  assert.doesNotMatch(await rows.nth(0).getByRole('link', { name: 'Sent' }).getAttribute('href'), /untagged=1/);
 });

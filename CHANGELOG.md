@@ -6,6 +6,11 @@
 - Node.js 22 or later is required. Node.js 20 reached end of life in April 2026.
 - Policy refusals (SMTP `5.7.x`) now stop a campaign instead of failing every remaining recipient, and a full mailbox (`4.2.2`) is retried 30 minutes and 2 hours later instead of three times within seconds.
 - Long campaigns are spread across the hour to stay under `MAX_PER_HOUR` instead of reaching it and stalling, gaps between messages vary slightly, and a `421` reply pauses the run for 1 and then 5 minutes.
+- The CLI's resume instructions for a campaign started without `--campaign` no longer suggest adding a name, which mailed everyone again.
+- A scheduled campaign refuses to send if its images changed after it was scheduled, and an image replaced during the run does not reach later recipients.
+- A scheduled campaign with no confirmed delivery is marked failed instead of sent.
+- Missed scheduled campaigns stay on the Schedule page until you send, reschedule or discard them, and sending one clears its earlier error.
+- Campaign reports show unconfirmed deliveries, and sends without a campaign name are kept apart from a campaign named `(untagged)`. Exporting unnamed sends through the API now needs `untagged=1`.
 - Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
 
 ## 2.2.0 (2026-12-18)

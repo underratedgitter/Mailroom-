@@ -187,7 +187,7 @@ export function captureInlineAssets(snapshot, html, assetsDir) {
   }
 }
 
-/** @param {ResolvedInput} input @param {SmtpConfig} cfg */
+/** @param {{ assetsDir: string | null, templateHtml: string, parsed: { recipients: Recipient[] } }} input @param {SmtpConfig} cfg */
 export function snapshotInlineAssets(input, cfg) {
   /** @type {InlineAssets} */
   const snapshot = new Map();
@@ -207,6 +207,15 @@ export function snapshotInlineAssets(input, cfg) {
   return snapshot;
 }
 
+/** @param {InlineAssets} assets */
+export function inlineAssetsHash(assets) {
+  const hash = createHash('sha256');
+  for (const [cid, { filename, content }] of assets) {
+    hash.update(JSON.stringify([cid, filename, content.length])).update(content);
+  }
+  return hash.digest('hex');
+}
+
 /** @param {ResolvedInput} input @param {SmtpConfig} cfg @param {InlineAssets} assets */
 export function draftRevision(input, cfg, assets) {
   const hash = createHash('sha256');
@@ -215,10 +224,7 @@ export function draftRevision(input, cfg, assets) {
     input.parsed.recipients, cfg.provider, cfg.ses.region, cfg.host, cfg.port, cfg.secure, cfg.requireTLS, cfg.user, cfg.from, cfg.replyTo,
     cfg.unsubscribeUrl, cfg.unsubscribeMailto, cfg.publicUrl,
   ]));
-  for (const [cid, { filename, content }] of assets) {
-    hash.update(JSON.stringify([cid, filename, content.length])).update(content);
-  }
-  return hash.digest('hex');
+  return hash.update(inlineAssetsHash(assets)).digest('hex');
 }
 
 /** @param {ResolvedInput} input @param {ServerState} state */

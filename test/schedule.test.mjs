@@ -604,3 +604,89 @@ test('a scheduled run the server stops part-way is recorded as failed, not sent'
   assert.match(done.error, /sending limit/);
   assert.equal(done.result.sent, 1);
 });
+
+const smtpEnvFor = (sink) => ({ ...FAST, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'desk@local.test' });
+
+test('a scheduled campaign sends only the images that were approved', async (t) => {
+  const sink = await startSmtpSink();
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-images-'));
+  const server = await startServer({ dir, env: { ...smtpEnvFor(sink), MAILROOM_STATE_DIR: dir } });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const image = join(dir, 'templates', 'pic-assets', 'badge.png');
+  mkdirSync(dirname(image), { recursive: true });
+  writeFileSync(join(dir, 'templates', 'pic.html'), '<p>Hi {{name}}</p><img src="cid:badge">');
+  writeFileSync(image, 'approved image');
+  const schedule = async (campaign) => {
+    const created = await post(server.base, '/api/schedule', {
+      raw: 'one@example.test, One\ntwo@example.test, Two', html: 'templates/pic.html', subject: 'Hi', campaign,
+      delay: 1500, at: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    assert.equal(created.status, 201);
+    return created.data.entry.id;
+  };
+  const running = await schedule('approved');
+  const waiting = await schedule('replaced');
+
+  // Replacing the file while the campaign is going out does not reach the later recipients.
+  assert.equal((await post(server.base, `/api/schedule/${running}/run`, {})).status, 202);
+  const deadline = Date.now() + 10000;
+  while (sink.messages.length < 1 && Date.now() < deadline) await wait(25);
+  assert.equal(sink.messages.length, 1);
+  writeFileSync(image, 'another image!');
+  assert.equal((await waitForStatus(server.base, running, ['sent', 'failed'])).status, 'sent');
+  assert.equal(sink.messages.length, 2);
+  for (const { data } of sink.messages) assert.ok(data.includes(Buffer.from('approved image').toString('base64')));
+
+  // A campaign that has not started is refused, as it is when its template changes.
+  assert.equal((await post(server.base, `/api/schedule/${waiting}/run`, {})).status, 202);
+  const refused = await waitForStatus(server.base, waiting, ['sent', 'failed']);
+  assert.equal(refused.status, 'failed');
+  assert.match(refused.error, /Images changed since scheduling/);
+  assert.equal(sink.messages.length, 2);
+});
+
+test('a scheduled campaign without one confirmed delivery is not marked sent', async (t) => {
+  const sink = await startSmtpSink({ stall: () => 'drop' });
+  const server = await startServer({ env: smtpEnvFor(sink) });
+  t.after(async () => { await server.stop(); await sink.close(); });
+  const run = async (overrides) => {
+    const created = await post(server.base, '/api/schedule', scheduleBody({ at: new Date(Date.now() + 3_600_000).toISOString(), ...overrides }));
+    assert.equal((await post(server.base, `/api/schedule/${created.data.entry.id}/run`, {})).status, 202);
+    return waitForStatus(server.base, created.data.entry.id, ['sent', 'failed']);
+  };
+
+  const unconfirmed = await run({ campaign: 'unconfirmed' });
+  assert.equal(unconfirmed.status, 'failed');
+  assert.deepEqual(unconfirmed.result, { sent: 0, failed: 0, skipped: 0, uncertain: 4 });
+
+  await post(server.base, '/api/suppress', { emails: 'held@example.test' });
+  const held = await run({ campaign: 'held', csv: undefined, raw: 'held@example.test' });
+  assert.equal(held.status, 'failed');
+  assert.match(held.error, /Nobody was mailed/);
+});
+
+test('missed campaigns stay in the queue until someone decides, while finished ones expire', async (t) => {
+  const sink = await startSmtpSink();
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-expiry-'));
+  const longAgo = new Date(Date.now() - 70 * 24 * 60 * 60 * 1000).toISOString();
+  const entry = (status) => ({
+    id: randomUUID(), at: longAgo, createdAt: longAgo, campaign: status, subject: 'Old', template: TEMPLATE, delay: 0,
+    recipients: [{ email: 'old@example.test', name: '', company: '' }], status, error: null, result: null,
+  });
+  const [missed, pending, sent] = ['missed', 'pending', 'sent'].map(entry);
+  missed.error = 'The server was not running at the scheduled time';
+  writeFileSync(join(dir, 'schedule.json'), JSON.stringify([missed, pending, sent]));
+  const server = await startServer({ dir, env: smtpEnvFor(sink) });
+  t.after(async () => { await server.stop(); await sink.close(); });
+
+  await waitForStatus(server.base, pending.id, 'missed');
+  await wait(500);
+  const { entries } = (await get(server.base, '/api/schedule')).data;
+  assert.deepEqual(entries.map(({ id, status }) => [id, status]).sort(), [[missed.id, 'missed'], [pending.id, 'missed']].sort());
+
+  // Sending it at last leaves no trace of the miss.
+  assert.equal((await post(server.base, `/api/schedule/${missed.id}/run`, {})).status, 202);
+  const done = await waitForStatus(server.base, missed.id, ['sent', 'failed']);
+  assert.equal(done.status, 'sent');
+  assert.equal(done.error, null);
+});

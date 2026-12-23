@@ -171,14 +171,15 @@ export function countAlreadySent(recipients, alreadySent) {
  * @returns {CampaignSummary[]}
  */
 export function campaignSummaries(entries) {
-  /** @type {Map<string, CampaignSummary>} */
-  const byId = new Map();
+  // Keyed by null for sends without a name: a campaign may be called "(untagged)".
+  /** @type {Map<string | null, CampaignSummary>} */
+  const byName = new Map();
   for (const entry of entries) {
-    const id = entry.campaign || '(untagged)';
-    let c = byId.get(id);
+    const name = entry.campaign || null;
+    let c = byName.get(name);
     if (!c) {
-      c = { id, sent: 0, skipped: 0, failed: 0, uncertain: 0, last: null, lastError: null };
-      byId.set(id, c);
+      c = { id: name ?? '(untagged)', untagged: name === null, sent: 0, skipped: 0, failed: 0, uncertain: 0, last: null, lastError: null };
+      byName.set(name, c);
     }
     if (entry.status === 'sent') c.sent++;
     else if (entry.status === 'skipped') c.skipped++;
@@ -189,19 +190,20 @@ export function campaignSummaries(entries) {
     }
     if (!c.last || String(entry.at) > String(c.last)) c.last = entry.at;
   }
-  return [...byId.values()].sort((a, b) => String(b.last).localeCompare(String(a.last)));
+  return [...byName.values()].sort((a, b) => String(b.last).localeCompare(String(a.last)));
 }
 
 /**
  * Resolves the latest outcome per address for `campaignId` into `{ sent, failed, unsent }`.
+ * An empty `campaignId` covers every entry; null covers only sends without a campaign name.
  * `unsent` lists addresses in `allRecipients` not yet sent/uncertain and not suppressed.
  * @param {SendLogEntry[]} entries
  * @param {Recipient[]} [allRecipients]
- * @param {string} [campaignId]
+ * @param {string | null} [campaignId]
  * @param {Set<string>} [suppressed]
  */
 export function campaignDeliveryLists(entries, allRecipients = [], campaignId = '', suppressed = new Set()) {
-  const target = String(campaignId || '').trim();
+  const target = campaignId === null ? null : campaignId.trim();
   /** @type {Map<string, Recipient>} */
   const metaByEmail = new Map();
   for (const rec of allRecipients) {
@@ -213,14 +215,7 @@ export function campaignDeliveryLists(entries, allRecipients = [], campaignId = 
   const latest = new Map();
   for (const entry of entries) {
     if (entry.status !== 'sent' && entry.status !== 'failed' && entry.status !== 'uncertain') continue;
-    const entryCampaign = entry.campaign || '(untagged)';
-    if (target) {
-      if (target === '(untagged)') {
-        if (entry.campaign) continue;
-      } else if (entryCampaign !== target) {
-        continue;
-      }
-    }
+    if (target === null ? entry.campaign : target && entry.campaign !== target) continue;
     const key = String(entry.email || '').toLowerCase();
     if (!key) continue;
     const prev = latest.get(key);

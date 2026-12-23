@@ -79,10 +79,11 @@ export async function loadCampaigns() {
   } catch { /* fallback to /api/state recent list */ }
 }
 
-function exportHref(campaignId, kind, csvPath = '') {
+function exportHref(campaign, kind, csvPath = '') {
   const params = new URLSearchParams({ kind });
+  if (campaign.untagged) params.set('untagged', '1');
   if (csvPath) params.set('csv', csvPath);
-  return '/api/campaigns/' + encodeURIComponent(campaignId) + '/export?' + params.toString();
+  return '/api/campaigns/' + encodeURIComponent(campaign.id) + '/export?' + params.toString();
 }
 
 export function initOverview() {
@@ -122,9 +123,9 @@ export function renderCampaigns() {
   }
   const csvPath = ui.reportCsv.value || '';
 
-  reconcile(ui.campaignsBody, rows, (c) => c.id,
+  reconcile(ui.campaignsBody, rows, (c) => (c.untagged ? 'untagged' : 'name:' + c.id),
     () => h('tr', {},
-      h('th', { scope: 'row' }, h('div'), h('div', { class: 'queue__meta' })),
+      h('th', { scope: 'row' }, h('div'), h('div', { class: 'queue__meta' }), h('div', { class: 'is-bad' })),
       h('td', { class: 'num' }),
       h('td', { class: 'num' }),
       h('td', { class: 'num' }),
@@ -136,18 +137,20 @@ export function renderCampaigns() {
     (tr, c) => {
       const [head, sentCell, failedCell, skippedCell, exportCell] = tr.children;
       setText(head.children[0], c.id);
-      setText(head.children[1], c.last ? formatWhen(c.last) : '—');
+      setText(head.children[1], (c.untagged ? 'No campaign name · ' : '') + (c.last ? formatWhen(c.last) : '—'));
+      setText(head.children[2], c.uncertain + ' unconfirmed');
+      setHidden(head.children[2], !c.uncertain);
       setText(sentCell, c.sent);
       setText(failedCell, c.failed);
       setText(skippedCell, c.skipped);
       setClass(failedCell, 'is-bad', c.failed > 0);
 
       const [sentLink, failedLink, unsentLink] = exportCell.children[0].children;
-      setAttr(sentLink, 'href', exportHref(c.id, 'sent', csvPath));
+      setAttr(sentLink, 'href', exportHref(c, 'sent', csvPath));
       setHidden(sentLink, !c.sent);
-      setAttr(failedLink, 'href', exportHref(c.id, 'failed', csvPath));
+      setAttr(failedLink, 'href', exportHref(c, 'failed', csvPath));
       setHidden(failedLink, !c.failed);
-      setAttr(unsentLink, 'href', csvPath ? exportHref(c.id, 'unsent', csvPath) : '#');
+      setAttr(unsentLink, 'href', csvPath ? exportHref(c, 'unsent', csvPath) : '#');
       setHidden(unsentLink, !csvPath);
     });
 }

@@ -783,9 +783,11 @@ Supported SMTP environment variables:
   still works. Sessions expire after `MAILROOM_SESSION_TTL_SECONDS`, logging out
   destroys the session on the server, and logging in again retires the old one.
 - Every response sends a Content-Security-Policy (scripts and connections only
-  from Mailroom itself, no framing, no plugins), `X-Frame-Options`,
-  `Referrer-Policy: no-referrer`, cross-origin isolation headers and, over
-  HTTPS, HSTS. The message preview is a sandboxed frame with no script access.
+  from Mailroom itself, no framing, no plugins), `X-Frame-Options`, a
+  `Referrer-Policy`, cross-origin isolation headers and, over HTTPS, HSTS. The
+  policy is `same-origin` on the public unsubscribe, signup and confirmation
+  pages, so their forms can post back, and `no-referrer` everywhere else. The
+  message preview is a sandboxed frame with no script access.
 - Requests must carry a loopback `Host` header (or one configured in
   `GUI_ALLOWED_HOSTS`), which stops DNS-rebinding pages from driving the server.
 - A request whose `Origin` is not the page's own host is refused, and so is any

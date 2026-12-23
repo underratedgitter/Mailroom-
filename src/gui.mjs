@@ -28,7 +28,7 @@ import { rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
 import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy } from './routes/schedule.mjs';
 import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createMailer,
@@ -36,6 +36,7 @@ import {
   defaultLogPath,
   defaultSuppressionPath,
   loadOrCreateUnsubscribeSecret,
+  signupListPath,
   verifyUnsubscribeToken,
   addSuppressed,
   isSuppressed,
@@ -72,8 +73,8 @@ const TEMPLATE_DIR = join(STATE_ROOT, 'templates');
 const LOG_PATH = defaultLogPath();
 const SUPPRESSION_PATH = defaultSuppressionPath();
 // Public signup is off unless a list is named (config.mjs checks the name).
-const SIGNUP_LIST = String(process.env.MAILROOM_SIGNUP_LIST || '').trim();
-const SIGNUP_PATH = SIGNUP_LIST ? join(DATA_DIR, SIGNUP_LIST) : '';
+const SIGNUP_PATH = signupListPath();
+const SIGNUP_LIST = basename(SIGNUP_PATH);
 // Shown where people sign up and confirm, and saved with each new subscriber.
 // The text is compared and recorded exactly as it is displayed.
 const SIGNUP_NOTICE = String(process.env.MAILROOM_SIGNUP_NOTICE || '').replace(/\s+/g, ' ').trim();
@@ -419,14 +420,15 @@ const SIGNUP_FORM = (/** @type {string} */ action) => `<form method="POST" actio
 const currentTerms = () => consentTerms(SIGNUP_LIST, SIGNUP_NOTICE, loadOrCreateUnsubscribeSecret());
 
 /**
- * The site a signup form was on, as the browser reported it. Only the origin
- * is known: browsers do not name the page to another site.
+ * The site a signup form was on, as the request reported it. Only the origin
+ * is known: browsers do not name the page to another site. It is not proof,
+ * since anything other than a browser can send any origin, ours included.
  * @param {IncomingMessage} req
  */
 function formSite(req) {
   try {
     const { protocol, origin } = new URL(String(req.headers.origin || ''));
-    if (/^https?:$/.test(protocol) && origin.length <= 255) return origin;
+    if (/^https?:$/.test(protocol) && origin.length <= 255) return `${origin} (unverified)`;
   } catch { /* missing or "null" */ }
   return 'unknown';
 }
@@ -707,7 +709,19 @@ async function route(req, res) {
         actionPath: pathname,
       });
     }
-    addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false });
+    try {
+      addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false });
+    } catch (err) {
+      // Never say it worked: mail programs try again after an error, and people need to know.
+      console.error('[unsubscribe] request not recorded:', errMsg(err));
+      return renderUnsubscribePage(res, 500, {
+        title: 'Not unsubscribed — Mailroom',
+        heading: 'You have not been unsubscribed',
+        message: 'Your request could not be saved because of a problem on our side. Please try again later, or reply to the email and ask to be removed.',
+        token,
+        actionPath: pathname,
+      });
+    }
     return renderUnsubscribePage(res, 200, {
       title: 'Unsubscribed — Mailroom',
       heading: 'You have been unsubscribed',

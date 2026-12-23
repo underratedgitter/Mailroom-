@@ -1,7 +1,10 @@
-import { accessSync, constants, readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, lstatSync, statSync, renameSync, rmSync } from 'node:fs';
+import { accessSync, constants, readFileSync, appendFileSync, mkdirSync, existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { signupPathProblem } from '../config.mjs';
 import { errMsg, errCode } from '../errors.mjs';
+import { signupListPath } from './paths.mjs';
 import { emailRe } from './recipients.mjs';
+import { replaceFile } from './replace-file.mjs';
 
 /** @typedef {import('../core.mjs').SuppressionEntry} SuppressionEntry */
 
@@ -131,6 +134,18 @@ export function loadSuppressionEntries(path) {
 export const isSuppressed = (path, email) => loadSuppressed(path).has(String(email).trim().toLowerCase());
 
 /**
+ * Every change to the list starts here. Startup refuses a do-not-email list
+ * that is also the signup list, but links can change while Mailroom runs: an
+ * opt-out would then be saved among the subscribers and lost.
+ * @param {string} path
+ */
+function assertOwnFile(path) {
+  const signupPath = signupListPath();
+  const problem = signupPath && signupPathProblem(signupPath, path);
+  if (problem) throw new Error(`The do-not-email list was not changed: ${problem}`);
+}
+
+/**
  * Adds addresses to the list; reports which were new, already there, or not addresses.
  * @param {string} path
  * @param {string[]} emails
@@ -139,6 +154,7 @@ export const isSuppressed = (path, email) => loadSuppressed(path).has(String(ema
  * @returns {{ added: string[], already: string[], invalid: string[] }}
  */
 export function addSuppressed(path, emails, reason = 'manual', { createParent = true } = {}) {
+  assertOwnFile(path);
   const known = readSuppressionSnapshot(path, { allowMissingParent: createParent }).set;
   /** @type {string[]} */
   const added = [];
@@ -172,6 +188,7 @@ export function addSuppressed(path, emails, reason = 'manual', { createParent = 
  * @returns {{ removed: string[], notFound: string[], invalid: string[] }}
  */
 export function removeSuppressed(path, emails) {
+  assertOwnFile(path);
   /** @type {string[]} */
   const targets = [];
   /** @type {string[]} */
@@ -206,14 +223,7 @@ export function removeSuppressed(path, emails) {
   if (!removed.length) return { removed, notFound, invalid };
 
   const next = kept.length ? kept.join('\n') + '\n' : '';
-  const staging = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(staging, next);
-    renameSync(staging, path);
-  } catch (err) {
-    rmSync(staging, { force: true });
-    throw err;
-  }
+  replaceFile(path, next);
   suppressionCache.delete(path);
   return { removed, notFound, invalid };
 }

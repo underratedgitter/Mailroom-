@@ -317,7 +317,7 @@ test('double opt-in: the form mails a link, and only confirming adds the address
   assert.match(done.body, /subscription is confirmed/i);
   const rows = readFileSync(s.listPath, 'utf8').trim().split('\n');
   assert.equal(rows[0], 'email,name,subscribed,consent_source,consent_notice');
-  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-[^,]+Z,https:\/\/blog\.example,$/);
+  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-[^,]+Z,https:\/\/blog\.example \(unverified\),$/);
 
   const again = await s.confirm(tokenOf(link));
   assert.equal(again.status, 200);
@@ -392,7 +392,7 @@ test('a link mailed under other signup details says that they changed', async (t
   assert.match(page, /Notice B/);
 });
 
-test('the consent source is the site the form was on', async (t) => {
+test('the consent source is the site the request named, marked as unverified', async (t) => {
   const s = await signupServer(t);
   const from = { blog: 'https://blog.example', own: PUBLIC, sandboxed: 'null', junk: 'javascript:alert(1)' };
   for (const [who, origin] of Object.entries(from)) {
@@ -400,7 +400,7 @@ test('the consent source is the site the form was on', async (t) => {
     await s.confirm(tokenOf(linkIn((await s.mailTo(`${who}@example.com`))[0])));
   }
   const sources = readFileSync(s.listPath, 'utf8').trim().split('\n').slice(1).map((row) => row.split(',')[3]);
-  assert.deepEqual(sources, ['https://blog.example', PUBLIC, 'unknown', 'unknown']);
+  assert.deepEqual(sources, ['https://blog.example (unverified)', `${PUBLIC} (unverified)`, 'unknown', 'unknown']);
 });
 
 test('a link mailed by an earlier version still works after its page is shown', async (t) => {

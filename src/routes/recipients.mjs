@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -27,10 +27,12 @@ import {
   templateVariables,
   uncertainAddresses,
 } from '../lib/core.mjs';
+import { sameFile } from '../lib/config.mjs';
+import { replaceFile } from '../lib/engine/replace-file.mjs';
 import { badRequest, errMsg } from '../lib/errors.mjs';
 import { senderWarnings, unsubscribeLink } from '../lib/mailer.mjs';
 import { intParam, paginate } from './index.mjs';
-import { assetsDirFor, realRoot, rel, safePath } from './templates.mjs';
+import { assetsDirFor, rel, safePath } from './templates.mjs';
 
 /** @typedef {import('./index.mjs').RouteDef} RouteDef */
 /** @typedef {import('./index.mjs').ServerState} ServerState */
@@ -287,8 +289,8 @@ function nextCsvPath(name, state) {
     .replace(/^-+|-+$/g, '') || `recipients-${Date.now()}`;
   let candidate = join(state.dataDir, `${slug.replace(/\.csv$/, '')}.csv`);
   let n = 2;
-  // The suppression list lives in data/ too; a recipient list must never claim its name.
-  while (existsSync(candidate) || candidate === state.suppressionPath) {
+  // The suppression list lives in data/ too; a recipient list must never claim its name, in any spelling.
+  while (existsSync(candidate) || sameFile(candidate, state.suppressionPath)) {
     candidate = join(state.dataDir, `${slug.replace(/\.csv$/, '')}-${n}.csv`);
     n++;
   }
@@ -480,17 +482,9 @@ export const routes = [
 
       const target = nextCsvPath(body.name || parsed.recipients[0]._email.replace(/@.*$/, '') + '-list', state);
       // Write then rename, so a crash cannot leave a half-written recipient file.
-      const staging = `${target}.tmp`;
-      try {
-        const serialized = asCsv
-          ? csvRowsToCsv(parsed.columns, parsed.recipients)
-          : recipientsToCsv(parsed.recipients);
-        writeFileSync(staging, serialized, 'utf8');
-        renameSync(staging, target);
-      } catch (err) {
-        rmSync(staging, { force: true });
-        throw err;
-      }
+      replaceFile(target, asCsv
+        ? csvRowsToCsv(parsed.columns, parsed.recipients)
+        : recipientsToCsv(parsed.recipients));
       return json(201, {
         path: rel(target, state),
         name: target.split(sep).pop() || basename(target),
@@ -509,7 +503,7 @@ export const routes = [
       if (!existsSync(EXAMPLE_CSV)) return fail(404, 'This installation does not include the example list');
       const text = readFileSync(EXAMPLE_CSV, 'utf8');
       const target = nextCsvPath('recipients.example', state);
-      writeFileSync(target, text, 'utf8');
+      replaceFile(target, text);
       return json(201, {
         path: rel(target, state),
         name: basename(target),
@@ -525,7 +519,7 @@ export const routes = [
       const rawPath = String(body.path ?? body.csv ?? '').trim();
       if (!rawPath) return fail(400, 'Missing file path');
       const csvPath = safePath(rawPath, state, { roots: [state.dataDir], ext: ['.csv'] });
-      if (csvPath === realRoot(state.suppressionPath)) {
+      if (sameFile(csvPath, state.suppressionPath)) {
         return fail(400, 'Not allowed: cannot delete the suppression list');
       }
       rmSync(csvPath, { force: true });

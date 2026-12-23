@@ -80,6 +80,7 @@ export {
   defaultSuppressionPath,
   defaultUnsubscribeSecretPath,
   loadOrCreateUnsubscribeSecret,
+  signupListPath,
 } from './engine/paths.mjs';
 export {
   isSuppressionStorageHealthy,

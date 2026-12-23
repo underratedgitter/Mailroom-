@@ -107,7 +107,12 @@ const suppressionPath = values['suppression-file'] ? resolve(values['suppression
 if (values.suppress !== undefined) {
   const emails = values.suppress.split(/[\s,;]+/).filter(Boolean);
   if (!emails.length) die('--suppress needs at least one address');
-  const result = addSuppressed(suppressionPath, emails);
+  let result;
+  try {
+    result = addSuppressed(suppressionPath, emails);
+  } catch (err) {
+    die(errMsg(err));
+  }
   console.log(`\nsuppressed ${result.added.length} address(es) in ${suppressionPath}`);
   if (result.already.length) console.log(`  already listed: ${result.already.join(', ')}`);
   if (result.invalid.length) die(`not an email address: ${result.invalid.join(', ')}`);

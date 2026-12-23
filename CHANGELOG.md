@@ -13,7 +13,8 @@
 - Campaign reports show unconfirmed deliveries, and sends without a campaign name are kept apart from a campaign named `(untagged)`. Exporting unnamed sends through the API now needs `untagged=1`.
 - Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
 - Mailroom refuses to start when `MAILROOM_SIGNUP_LIST` is the suppression list. Signups now work with quoted, semicolon and tab separated lists and CR line endings, and an interrupted write cannot damage the list.
-- New signup lists record `consent_source` and `consent_notice`. Set `MAILROOM_SIGNUP_NOTICE` to show consent text on the signup and confirmation pages. Only the text a person was shown is recorded.
+- New signup lists record `consent_source` and `consent_notice`. Set `MAILROOM_SIGNUP_NOTICE` to show consent text on the signup and confirmation pages. Only the text a person was shown is recorded, and the site a form was on is marked `(unverified)`.
+- If the suppression list becomes a link to the signup list while Mailroom runs, unsubscribes, bounces and manual changes now fail with an error instead of being saved in the wrong file. Removing an address keeps a linked suppression list linked, and the list cannot be deleted or replaced under another spelling of its name.
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
 
 ## 2.2.0 (2026-12-18)

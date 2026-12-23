@@ -14,12 +14,13 @@
 // was rendered with; only that one subscribes, so the consent record can never
 // name a notice the person did not see.
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { signupPathProblem } from './config.mjs';
 import { columnRoles, csvRowsToCsv, emailRe, parseRecipients } from './core.mjs';
 import { csvRow, csvTable } from './engine/recipients.mjs';
+import { replaceFile } from './engine/replace-file.mjs';
 import { errMsg } from './errors.mjs';
 
 export const CONFIRM_TTL_MS = 24 * 60 * 60 * 1000;
@@ -141,34 +142,6 @@ function readTable(raw) {
 }
 
 /**
- * Replaces the list in one step, so a process that stops midway leaves either
- * the old list or the new one, never half a row. Links are followed and the
- * file keeps its permissions. The temporary file is always a new one with a
- * random name, so a file or link planted in a shared folder is never written to.
- * @param {string} listPath
- * @param {string | Buffer} content
- */
-function replaceList(listPath, content) {
-  const exists = existsSync(listPath);
-  const target = exists ? realpathSync(listPath) : listPath;
-  const mode = exists ? statSync(target).mode & 0o777 : undefined;
-  const staging = `${target}.${randomBytes(8).toString('hex')}.tmp`;
-  const fd = openSync(staging, 'wx', mode ?? 0o666);
-  try {
-    try {
-      if (mode !== undefined) fchmodSync(fd, mode); // the umask may have narrowed it
-      writeFileSync(fd, content);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(staging, target);
-  } catch (err) {
-    rmSync(staging, { force: true });
-    throw err;
-  }
-}
-
-/**
  * Adds a confirmed subscriber to a list, creating it when missing. An existing
  * list keeps its own columns and delimiter; the address and name go where the
  * email and name columns are, and columns it does not share with a new list
@@ -193,7 +166,7 @@ export function addSubscriber(listPath, email, name = '', at = new Date(), { sou
 
   if (!raw.trim()) {
     mkdirSync(dirname(listPath), { recursive: true });
-    replaceList(listPath, csvRowsToCsv(NEW_LIST_COLUMNS, [record]));
+    replaceFile(listPath, csvRowsToCsv(NEW_LIST_COLUMNS, [record]));
     return 'added';
   }
 
@@ -205,7 +178,7 @@ export function addSubscriber(listPath, email, name = '', at = new Date(), { sou
 
   // The existing bytes are kept as they are, whatever encoding they are in.
   const row = csvRow(columns, record, delimiter);
-  replaceList(listPath, Buffer.concat([bytes, Buffer.from(`${raw.endsWith(newline) ? '' : newline}${row}${newline}`)]));
+  replaceFile(listPath, Buffer.concat([bytes, Buffer.from(`${raw.endsWith(newline) ? '' : newline}${row}${newline}`)]));
   return 'added';
 }
 

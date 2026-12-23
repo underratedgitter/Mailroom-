@@ -265,6 +265,18 @@ function realFile(path) {
 }
 
 /**
+ * Whether two paths reach one file: by name, through links, or as hard links.
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+export function sameFile(a, b) {
+  if (realFile(a) === realFile(b)) return true;
+  const [one, two] = [a, b].map((path) => statSync(path, { bigint: true, throwIfNoEntry: false }));
+  return Boolean(one && two && one.ino && one.ino === two.ino && one.dev === two.dev);
+}
+
+/**
  * Subscribers written to the do-not-email list would never be mailed again. A
  * link to a missing file is refused too: where it leads can only be told, and
  * the file safely replaced, once the target exists.
@@ -278,7 +290,7 @@ export function signupPathProblem(signupPath, suppressionPath) {
       return `MAILROOM_SIGNUP_LIST cannot be used: ${path} is a link to a file that does not exist. Create that file or remove the link`;
     }
   }
-  if (realFile(signupPath) !== realFile(suppressionPath)) return null;
+  if (!sameFile(signupPath, suppressionPath)) return null;
   return `MAILROOM_SIGNUP_LIST points at the do-not-email list ${suppressionPath}: confirmed subscribers would be suppressed. Use a different file name`;
 }
 

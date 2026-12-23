@@ -725,7 +725,8 @@ src/gui.mjs             HTTP/HTTPS server, auth, /api/health, /api/ready, /unsub
 src/send.mjs            command-line front end
 src/lib/auth.mjs        scrypt password hashing/verification, session cookies, bounded login limiter
 src/lib/config.mjs      settings file (read/write, 0600)
-src/lib/core.mjs        CSV, render, text part, cid: images, SMTP, suppression, rate ceilings, send loop
+src/lib/core.mjs        public surface of the sending engine (re-exports src/lib/engine/)
+src/lib/engine/         CSV, render, text part, cid: images, SMTP, send log, lock, suppression, rate ceilings, send loop
 src/lib/dns.mjs         MX, SPF, DMARC and DKIM pre-flight checks via node:dns/promises
 src/lib/errors.mjs      typed HTTP error helpers and safe error formatting
 src/lib/mailer.mjs      SMTP rules (TLS, From, app-password cleanup), unsubscribe/Message-ID headers & token rotation

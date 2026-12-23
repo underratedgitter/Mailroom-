@@ -323,6 +323,10 @@ try {
         else console.log(`${n} FAILED ${event.email} — ${event.error}`);
       } else if (event.type === 'throttle') {
         const minutes = Math.ceil(event.waitMs / 60000);
+        if (event.scope === 'mailbox-full') {
+          console.log(`        waiting ~${minutes} min to retry ${event.email}: mailbox full (Ctrl+C to stop; re-run to resume)`);
+          return;
+        }
         const scopeLabel = event.scope === 'hour' ? 'hourly send ceiling' : event.scope === 'day' ? 'daily send ceiling' : `${event.scope} ceiling`;
         console.log(`        waiting ~${minutes} min: ${scopeLabel} reached (Ctrl+C to stop; re-run to resume)`);
       } else if (event.type === 'fatal') {

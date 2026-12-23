@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { isAppUrl, isExternalUrl, pickPort, seedWorkspace } from '../desktop/launch.mjs';
-import { copyApp } from '../desktop/scripts/stage.mjs';
+import { copyApp, placeDependencies } from '../desktop/scripts/stage.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const readJson = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'));
@@ -102,6 +102,19 @@ test('the staged app tree holds the app and examples, and none of the owner\'s d
   }
 });
 
+test('staged dependencies sit where electron-builder packages them and the server can import them', () => {
+  const dest = mkdtempSync(join(tmpdir(), 'mailroom-stage-'));
+  try {
+    writeTree(dest, { 'src/gui.mjs': "import 'some-dependency';", 'node_modules/some-dependency/package.json': '{"main":"index.js"}', 'node_modules/some-dependency/index.js': '' });
+    placeDependencies(dest);
+    assert.ok(!existsSync(join(dest, 'node_modules')), 'electron-builder drops a top-level node_modules from extraResources');
+    const run = spawnSync(process.execPath, [join(dest, 'src/gui.mjs')], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+  } finally {
+    rmSync(dest, { recursive: true, force: true });
+  }
+});
+
 test('the real server starts from an app tree with an empty workspace and answers /api/ready', () => {
   const run = spawnSync(process.execPath, [join(ROOT, 'desktop/scripts/check-stage.mjs'), ROOT], { encoding: 'utf8', timeout: 60000 });
   assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -128,6 +141,7 @@ test('the desktop build targets a macOS dmg and a Windows installer, pinned, wit
   assert.match(workflow, /CSC_IDENTITY_AUTO_DISCOVERY: 'false'/);
   assert.match(workflow, /macos-latest/);
   assert.match(workflow, /windows-latest/);
+  assert.match(workflow, /verify:stage -- \$\{\{ matrix\.packaged \}\}/, 'CI starts the server from the packaged app, not only the staged copy');
   assert.match(workflow, /^permissions:\n {2}contents: read$/m);
 });
 

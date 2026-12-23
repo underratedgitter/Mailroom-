@@ -27,8 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest, script: dist:mac, artifacts: 'desktop/dist/*.dmg' }
-          - { name: Windows, os: windows-latest, script: dist:win, artifacts: 'desktop/dist/*.exe' }
+          - { name: macOS, os: macos-latest, script: dist:mac, artifacts: 'desktop/dist/*.dmg', packaged: dist/mac/Mailroom.app/Contents/Resources/mailroom }
+          - { name: Windows, os: windows-latest, script: dist:win, artifacts: 'desktop/dist/*.exe', packaged: dist/win-unpacked/resources/mailroom }
 
     defaults:
       run:
@@ -57,6 +57,9 @@ jobs:
         run: npm run ${{ matrix.script }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Start the packaged server
+        run: npm run verify:stage -- ${{ matrix.packaged }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

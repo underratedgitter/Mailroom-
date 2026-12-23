@@ -407,10 +407,7 @@ The "Desktop app" workflow does the same on GitHub-hosted macOS and Windows runn
 
 Unsigned builds work but show an operating-system warning. macOS: right-click the app and choose Open; if it says the app is damaged, run `xattr -cr /Applications/Mailroom.app`. Windows: SmartScreen shows "unknown publisher"; choose More info, then Run anyway.
 
-To ship a build without those warnings you must supply, at release time (never commit them):
-
-- macOS: an Apple Developer Program membership, a "Developer ID Application" certificate exported as `.p12` (`CSC_LINK`, `CSC_KEY_PASSWORD`), and notarization credentials (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`). Remove `"identity": null` from `desktop/package.json` and set `mac.notarize` to `true`.
-- Windows: a code-signing certificate (`.pfx` via `CSC_LINK` and `CSC_KEY_PASSWORD`, or an EV or cloud-HSM certificate and the matching electron-builder signing options). SmartScreen reputation still builds over time unless the certificate is EV.
+To ship installers without the "unidentified developer" and "unknown publisher" warnings, buy the two signing accounts and add their secrets; the "Desktop release" workflow then signs, notarizes and checks the installers. See [docs/desktop-signing.md](docs/desktop-signing.md).
 
 ## Command line
 

@@ -1,8 +1,8 @@
 name: Desktop app
 
 # Builds the unsigned macOS and Windows installers and keeps them as workflow
-# artifacts. No signing keys are used here; see "Desktop app" in the README for
-# what a signed release needs.
+# artifacts. No signing keys are used here; desktop-release.yml makes the signed
+# ones.
 on:
   push:
     branches: [main]

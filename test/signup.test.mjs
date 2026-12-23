@@ -253,6 +253,15 @@ test('the signup notice is shown escaped on both pages and saved with the subscr
   assert.match(readFileSync(s.listPath, 'utf8'), /,https:\/\/mail\.example\.com\/subscribe,Weekly <b>news<\/b> & offers\n$/);
 });
 
+test('the public pages let the browser name their own origin when they post back', async (t) => {
+  const s = await signupServer(t);
+  // Under no-referrer browsers send "Origin: null", which the server refuses.
+  const page = await get(s.server.base, `/subscribe/confirm?token=${encodeURIComponent(signConfirmToken('reader@example.com', SECRET))}`, { host: HOST });
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
+  const unsubscribe = await get(s.server.base, `/unsubscribe?token=${encodeURIComponent(signUnsubscribeToken('reader@example.com', SECRET))}`, { host: HOST });
+  assert.equal(unsubscribe.headers.get('referrer-policy'), 'same-origin');
+});
+
 test('a list made before consent columns existed keeps its columns', async (t) => {
   const s = await signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Weekly news' });
   const before = 'email,name,subscribed\nold@example.com,Old,2026-01-01T00:00:00.000Z\n';

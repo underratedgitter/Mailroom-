@@ -51,6 +51,7 @@ async function sendCampaign({
   alreadySent,
   reviewHolds,
   suppressionPath = defaultSuppressionPath(),
+  recipientLists,
   limits = rateLimitsFromEnv(),
   delayMs = 4000,
   mailer,
@@ -161,7 +162,7 @@ async function sendCampaign({
       onEvent({ type: 'progress', index: i + 1, total, status: 'skip', email: addr, reason });
     };
 
-    const reason = recipientSkipReason(addr, sentAtStart, unresolved, (email) => isSuppressed(suppressionPath, email))
+    const reason = recipientSkipReason(addr, sentAtStart, unresolved, (email) => isSuppressed(suppressionPath, email, recipientLists))
       ?? reviewHolds?.get(addr.toLowerCase());
     if (reason) { skip(reason); continue; }
 
@@ -187,7 +188,7 @@ async function sendCampaign({
       rmSync(`${logPath}.pending`, { force: true });
     };
     for (let attempt = 1; attempt <= 3; attempt++) {
-      if (isSuppressed(suppressionPath, addr)) {
+      if (isSuppressed(suppressionPath, addr, recipientLists)) {
         skip('suppressed');
         continue recipientsLoop;
       }

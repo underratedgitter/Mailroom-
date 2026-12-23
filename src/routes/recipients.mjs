@@ -231,7 +231,7 @@ export function draftRevision(input, cfg, assets) {
 
 /** @param {ResolvedInput} input @param {ServerState} state */
 export function campaignEligibility(input, state) {
-  const suppressed = loadSuppressed(state.suppressionPath);
+  const suppressed = loadSuppressed(state.suppressionPath, input.csvPaths);
   /** @type {Map<string, SkipReason>} */
   const holds = new Map();
   /** @type {Recipient | null} */
@@ -442,7 +442,7 @@ export const routes = [
       });
       const campaignId = String(body.campaign ?? '').trim();
       const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
-      const suppressed = loadSuppressed(state.suppressionPath);
+      const suppressed = loadSuppressed(state.suppressionPath, csvPaths);
       return json(200, rosterView(parsed, {
         path: csvPaths.map((path) => rel(path, state)).join(', '),
         alreadySent,

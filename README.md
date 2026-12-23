@@ -532,7 +532,11 @@ sends alike:
   campaigns, scheduled sends (at fire time) and `--test` / test sends; it is not
   a per-campaign setting. Skipped addresses are logged as `skipped` with
   `reason: "suppressed"` and counted in the preview, the confirmation dialog
-  and the run summary.
+  and the run summary. No file yet means nobody is on it. A link to a separate
+  file works, but nothing is sent, and a running campaign stops before its next
+  message, if the file cannot be read, has addresses outside the first column,
+  or is also the signup list or a list being mailed. Fix the file, then run the
+  campaign again under the same name to resume it.
 - **Hard bounces at send time.** When the recipient's server refuses the
   address while Mailroom is still connected (a permanent `5.1.x` reply such as
   `550 5.1.1 user unknown`, or `5.2.1` mailbox disabled), the address is added

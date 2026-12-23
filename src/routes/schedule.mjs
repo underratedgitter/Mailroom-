@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
 import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
@@ -26,6 +27,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
  *   assetsHash?: string,
  *   delay: number,
  *   recipients: ScheduledRecipient[],
+ *   lists?: string[],
  *   status: string,
  *   interrupted?: boolean,
  *   error: string | null,
@@ -51,6 +53,7 @@ function isScheduleEntry(value) {
     && typeof entry.at === 'string' && Number.isFinite(Date.parse(entry.at))
     && typeof entry.subject === 'string' && typeof entry.template === 'string'
     && typeof entry.status === 'string' && scheduleStatuses.has(entry.status)
+    && (entry.lists === undefined || (Array.isArray(entry.lists) && entry.lists.every((/** @type {unknown} */ list) => typeof list === 'string')))
     && Array.isArray(entry.recipients)
     && entry.recipients.every((/** @type {unknown} */ recipient) => recipient && typeof recipient === 'object'
       && 'email' in recipient && typeof recipient.email === 'string' && emailRe.test(recipient.email));
@@ -187,6 +190,7 @@ async function fireScheduled(entry, state) {
     const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
     const job = startCampaign({
       parsed: { recipients },
+      csvPaths: (entry.lists || []).map((list) => resolve(state.root, list)),
       templateHtml: template.html,
       templatePath: template.path,
       assetsDir: template.assetsDir,
@@ -409,6 +413,8 @@ export const routes = [
         templateHash: sha256(input.templateHtml),
         assetsHash: inlineAssetsHash(snapshotInlineAssets(input, smtp)),
         delay: delayFrom(body.delay),
+        // The files these people came from, which the suppression list must not be.
+        lists: input.csvPaths.map((path) => rel(path, state)),
         recipients: input.parsed.recipients.map((r) => ({
           email: r._email,
           name: r._name,

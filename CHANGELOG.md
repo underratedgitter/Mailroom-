@@ -15,6 +15,7 @@
 - Mailroom refuses to start when `MAILROOM_SIGNUP_LIST` is the suppression list. Signups now work with quoted, semicolon and tab separated lists and CR line endings, and an interrupted write cannot damage the list.
 - New signup lists record `consent_source` and `consent_notice`. Set `MAILROOM_SIGNUP_NOTICE` to show consent text on the signup and confirmation pages. Only the text a person was shown is recorded, and the site a form was on is marked `(unverified)`.
 - If the suppression list becomes a link to the signup list while Mailroom runs, unsubscribes, bounces and manual changes now fail with an error instead of being saved in the wrong file. Removing an address keeps a linked suppression list linked, and the list cannot be deleted or replaced under another spelling of its name.
+- Mailroom mails nobody unless it can trust the suppression list. Campaigns, scheduled and resumed runs, `--send` and test sends refuse with an error, and a running campaign stops before its next message, when the list is the same file as the signup list or a list being mailed, is not UTF-8 text, or has addresses outside its first column. The Suppression page shows the error instead of an empty list, and a campaign stopped this way reports what it had sent.
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
 
 ## 2.2.0 (2026-12-18)

@@ -22,7 +22,7 @@ import { createLoginLimiter, createSessionStore, hashPassword, parseCookies, par
 import { defaultAuditPath } from './lib/audit.mjs';
 import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, normalizeUsername } from './lib/users.mjs';
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
-import { errMsg, errCode, errStatus } from './lib/errors.mjs';
+import { errMsg, errCode, errStatus, httpError } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
 import { rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
@@ -41,6 +41,8 @@ import {
   addSuppressed,
   isSuppressed,
   isSuppressionStorageHealthy,
+  loadSuppressed,
+  SuppressionReadError,
   resolveSmtpConfig,
   SIGNAL_EXIT,
   describeInterruption,
@@ -793,7 +795,13 @@ async function route(req, res) {
 
   if (req.method === 'GET' && serveStatic(res, pathname)) return;
 
-  if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
+  try {
+    if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
+  } catch (err) {
+    // The dashboard needs the reason; a webhook sender must not see server paths.
+    if (err instanceof SuppressionReadError && !webhookCredentials) throw httpError(500, err.message);
+    throw err;
+  }
 
   if (pathname.startsWith('/api/')) return fail(res, 404, 'Unknown endpoint');
   fail(res, 404, 'Not found');
@@ -867,7 +875,7 @@ function prepareServer(host) {
 /** Check startup without listening, contacting SMTP, or generating signing keys. */
 export function checkServerSetup() {
   prepareServer(HOST);
-  if (!isSuppressionStorageHealthy(SUPPRESSION_PATH)) throw new Error(`Cannot read the suppression list ${SUPPRESSION_PATH}`);
+  loadSuppressed(SUPPRESSION_PATH);
   if (!isScheduleStorageHealthy(serverState)) throw new Error(`Cannot read the schedule ${SCHEDULE_PATH}`);
   createServer();
   return { stateRoot: STATE_ROOT, smtpConfigured: resolveSmtpConfig().configured };

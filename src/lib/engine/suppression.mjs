@@ -1,6 +1,6 @@
 import { accessSync, constants, readFileSync, appendFileSync, mkdirSync, existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { signupPathProblem } from '../config.mjs';
+import { sameFile, signupPathProblem } from '../config.mjs';
 import { errMsg, errCode } from '../errors.mjs';
 import { signupListPath } from './paths.mjs';
 import { emailRe } from './recipients.mjs';
@@ -40,11 +40,49 @@ function parseSuppressionLine(line) {
 }
 
 /**
+ * Why text cannot be used as the list, or null. Skipping what cannot be read
+ * would mail people who opted out, so an address outside the first column, or
+ * several lines without a single address, is a problem. One lone line without
+ * an address is a header with nobody below it yet.
+ * @param {string} text
+ * @returns {string | null}
+ */
+function contentProblem(text) {
+  if (text.includes('\0')) return 'it is not UTF-8 text';
+  let listed = false;
+  /** @type {string[]} */
+  const unread = [];
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    const fields = line.split(/[,;\t]/).map(unquoteField);
+    if (!fields.some(Boolean) || fields[0].startsWith('#')) continue;
+    if (emailRe.test(fields[0])) listed = true;
+    else if (fields.some((field) => emailRe.test(field))) return `line ${index + 1} has an address that is not in the first column`;
+    else unread.push(line);
+  }
+  return !listed && (unread.length > 1 || unread[0]?.includes('@')) ? 'it holds no address that can be read' : null;
+}
+
+/**
+ * The one place the list is read. It throws rather than return a list that
+ * cannot be trusted; only a path with nothing at it, not even a link, that
+ * this process has never read is a new install with nobody on the list.
  * @param {string} path
- * @param {{ allowMissingParent?: boolean }} [options]
+ * @param {{ allowMissingParent?: boolean, recipientLists?: string[] }} [options] recipientLists are the files being mailed
  * @returns {{ stamp: string, set: Set<string>, entries: SuppressionEntry[] }}
  */
-function readSuppressionSnapshot(path, { allowMissingParent = false } = {}) {
+function readSuppressionSnapshot(path, { allowMissingParent = false, recipientLists = [] } = {}) {
+  // Checked on every read: a link can change without the file it led to changing.
+  let shared;
+  try {
+    const signupPath = signupListPath();
+    shared = signupPath && signupPathProblem(signupPath, path);
+    const mailed = recipientLists.find((list) => sameFile(list, path));
+    if (mailed) shared ||= `it is the same file as the recipient list ${mailed}`;
+  } catch (err) {
+    throw suppressionReadError(path, err);
+  }
+  if (shared) throw suppressionReadError(path, new Error(shared));
+
   let stamp;
   try {
     const stats = statSync(path);
@@ -76,6 +114,8 @@ function readSuppressionSnapshot(path, { allowMissingParent = false } = {}) {
   } catch (err) {
     throw suppressionReadError(path, err);
   }
+  const problem = contentProblem(raw);
+  if (problem) throw suppressionReadError(path, new Error(problem));
   /** @type {Map<string, SuppressionEntry>} */
   const byEmail = new Map();
   for (const line of raw.split(/\r?\n/)) {
@@ -94,9 +134,12 @@ function readSuppressionSnapshot(path, { allowMissingParent = false } = {}) {
   return snapshot;
 }
 
+/** The message names files on the server, so only signed-in people may see it. */
+export class SuppressionReadError extends Error {}
+
 /** @param {string} path @param {unknown} err */
 function suppressionReadError(path, err) {
-  return new Error(`Cannot read the suppression list ${path}: ${errMsg(err)}`, { cause: err });
+  return new SuppressionReadError(`Cannot read the suppression list ${path}: ${errMsg(err)}`, { cause: err });
 }
 
 /** @param {string} path */
@@ -111,10 +154,11 @@ export function isSuppressionStorageHealthy(path) {
 
 /**
  * @param {string} path
+ * @param {string[]} [recipientLists] files being mailed, none of which may be the suppression list
  * @returns {Set<string>}
  */
-export function loadSuppressed(path) {
-  return readSuppressionSnapshot(path).set;
+export function loadSuppressed(path, recipientLists) {
+  return readSuppressionSnapshot(path, { recipientLists }).set;
 }
 
 /**
@@ -129,9 +173,10 @@ export function loadSuppressionEntries(path) {
 /**
  * @param {string} path
  * @param {string} email
+ * @param {string[]} [recipientLists] files being mailed, none of which may be the suppression list
  * @returns {boolean}
  */
-export const isSuppressed = (path, email) => loadSuppressed(path).has(String(email).trim().toLowerCase());
+export const isSuppressed = (path, email, recipientLists) => loadSuppressed(path, recipientLists).has(String(email).trim().toLowerCase());
 
 /**
  * Every change to the list starts here. Startup refuses a do-not-email list
@@ -177,7 +222,8 @@ export function addSuppressed(path, emails, reason = 'manual', { createParent = 
   const rows = added.map((email) => `${email},${label},${at}\n`).join('');
   const lead = !existing ? 'email,reason,added\n' : existing.endsWith('\n') ? '' : '\n';
   appendFileSync(path, lead + rows);
-  suppressionCache.delete(path);
+  // Read again next time, but remember there is a list: if it vanishes, that is no new install.
+  suppressionCache.set(path, { stamp: '', set: known, entries: [] });
   return { added, already, invalid };
 }
 

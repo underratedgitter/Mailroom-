@@ -202,7 +202,7 @@ try {
   if (values['suppression-file'] === undefined && !process.env.SUPPRESSION_FILE) {
     mkdirSync(dirname(suppressionPath), { recursive: true });
   }
-  held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email)).length;
+  held = recipients.filter((rec) => isSuppressed(suppressionPath, rec._email, csvArgs)).length;
 } catch (err) {
   die(errMsg(err));
 }
@@ -281,7 +281,7 @@ if (values.dump) {
 if (values.test) {
   let suppressed;
   try {
-    suppressed = isSuppressed(suppressionPath, values.test);
+    suppressed = isSuppressed(suppressionPath, values.test, csvArgs);
   } catch (err) {
     mailer.close();
     die(errMsg(err));
@@ -313,6 +313,7 @@ try {
     campaignId,
     alreadySent,
     suppressionPath,
+    recipientLists: csvArgs,
     limits,
     delayMs,
     mailer,

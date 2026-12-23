@@ -33,6 +33,7 @@
  *   alreadySent?: Set<string>,
  *   reviewHolds?: Map<string, RecipientSkipReason>,
  *   suppressionPath?: string,
+ *   recipientLists?: string[],
  *   limits?: RateLimits,
  *   delayMs?: number,
  *   mailer: Mailer,
@@ -84,6 +85,7 @@ export {
 } from './engine/paths.mjs';
 export {
   isSuppressionStorageHealthy,
+  SuppressionReadError,
   loadSuppressed,
   loadSuppressionEntries,
   isSuppressed,

@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto, { createHmac } from 'node:crypto';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configProblems } from '../src/lib/config.mjs';
 import { signUnsubscribeToken, verifyUnsubscribeToken } from '../src/lib/mailer.mjs';
-import { addSubscriber, mailboxKey, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
+import { addSubscriber, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
 import { expectStartupFailure, get, startServer, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
@@ -16,7 +19,9 @@ const NOW = Date.UTC(2026, 11, 12, 12, 0, 0);
 
 test('a confirmation token binds the address, expires, and is not an unsubscribe token', () => {
   const token = signConfirmToken('Reader@Example.com', SECRET, { name: 'Rea Der', now: NOW });
-  assert.deepEqual(verifyConfirmToken(token, [SECRET], NOW + 1000), { email: 'reader@example.com', name: 'Rea Der', expired: false });
+  assert.deepEqual(verifyConfirmToken(token, [SECRET], NOW + 1000), {
+    email: 'reader@example.com', name: 'Rea Der', expired: false, expires: NOW + 24 * 60 * 60 * 1000, source: '', terms: '', shown: false,
+  });
   assert.equal(verifyConfirmToken(token, [SECRET], NOW + 25 * 60 * 60 * 1000)?.expired, true);
   assert.equal(verifyConfirmToken(token, ['another-secret'], NOW), null);
   assert.equal(verifyConfirmToken(token.slice(0, -2) + 'xx', [SECRET], NOW), null);
@@ -118,6 +123,92 @@ test('the signup list cannot be the suppression list, however the path is writte
   assert.deepEqual(check('', list), [], 'signup off');
 });
 
+test('a link to a file that does not exist yet is refused at startup and when writing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const suppressionPath = join(dir, 'suppressed.csv');
+  const list = join(dir, 'people.csv');
+  symlinkSync(suppressionPath, list);
+  assert.match(configProblems({}, { signupPath: list, suppressionPath }).join(), /MAILROOM_SIGNUP_LIST .*link to a file that does not exist/);
+  assert.throws(() => addSubscriber(list, 'a@example.com', '', new Date(NOW), { suppressionPath }), /link to a file that does not exist/);
+  assert.ok(lstatSync(list).isSymbolicLink(), 'the link is left alone');
+  assert.equal(existsSync(suppressionPath), false);
+
+  // The suppression list can be the link instead.
+  const other = join(dir, 'other.csv');
+  symlinkSync(other, join(dir, 'blocked.csv'));
+  assert.equal(configProblems({}, { signupPath: other, suppressionPath: join(dir, 'blocked.csv') }).length, 1);
+
+  // Startup passed, then the target appeared: the write checks again.
+  writeFileSync(suppressionPath, 'email,reason,added\n');
+  assert.throws(() => addSubscriber(list, 'a@example.com', '', new Date(NOW), { suppressionPath }), /do-not-email list/);
+  assert.equal(readFileSync(suppressionPath, 'utf8'), 'email,reason,added\n');
+});
+
+/** Replaces one function of a built-in module for the length of a test. */
+function stub(t, module, name, replacement) {
+  t.mock.method(module, name, replacement);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+}
+
+test('a planted temporary file cannot redirect the write', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const list = join(dir, 'list.csv');
+  const victim = join(dir, 'victim.txt');
+  writeFileSync(list, 'email,name\n');
+  writeFileSync(victim, 'precious', { mode: 0o600 });
+  symlinkSync(victim, `${list}.${process.pid}.tmp`);
+  assert.equal(addSubscriber(list, 'a@example.com'), 'added');
+  assert.equal(readFileSync(victim, 'utf8'), 'precious');
+  assert.equal(lstatSync(list).isSymbolicLink(), false);
+
+  // Even a guessed name is refused, and the planted file is not ours to remove.
+  stub(t, crypto, 'randomBytes', (size) => Buffer.alloc(size));
+  const planted = `${list}.${'00'.repeat(8)}.tmp`;
+  symlinkSync(victim, planted);
+  const before = readFileSync(list, 'utf8');
+  assert.throws(() => addSubscriber(list, 'b@example.com'), { code: 'EEXIST' });
+  assert.equal(readFileSync(victim, 'utf8'), 'precious');
+  assert.equal(readFileSync(list, 'utf8'), before);
+  assert.ok(lstatSync(planted).isSymbolicLink());
+});
+
+test('a failed write leaves the old list and no temporary file', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const list = join(dir, 'list.csv');
+  writeFileSync(list, 'email\nold@example.com\n');
+  stub(t, fs, 'renameSync', () => { throw new Error('disk trouble'); });
+  assert.throws(() => addSubscriber(list, 'a@example.com'), /disk trouble/);
+  assert.equal(readFileSync(list, 'utf8'), 'email\nold@example.com\n');
+  assert.deepEqual(readdirSync(dir), ['list.csv']);
+});
+
+test('a CR-only list and separators inside quoted headers are read correctly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
+  const cases = {
+    'cr.csv': ['email,name\rold@example.com,Old\r', 'next@example.com,Next\r'],
+    'cr-header-only.csv': ['email,name\r', 'next@example.com,Next\r'],
+    'cr-unfinished.csv': ['email,name\rold@example.com,Old', '\rnext@example.com,Next\r'],
+    'quoted-comma.csv': ['email;"Last, First"\nold@example.com;Old\n', 'next@example.com;\n'],
+    'quoted-semicolon.csv': ['"a;b;c",email\nx,old@example.com\n', ',next@example.com\n'],
+  };
+  for (const [file, [before, row]] of Object.entries(cases)) {
+    const path = join(dir, file);
+    writeFileSync(path, before);
+    if (before.includes('old@')) assert.equal(addSubscriber(path, 'old@example.com'), 'already', file);
+    assert.equal(addSubscriber(path, 'next@example.com', 'Next'), 'added', file);
+    assert.equal(readFileSync(path, 'utf8'), before + row, file);
+    assert.equal(addSubscriber(path, 'next@example.com'), 'already', file);
+    assert.equal(isSubscribed(path, 'next@example.com'), true, file);
+  }
+
+  const mixed = join(dir, 'mixed.csv');
+  const text = 'email,name\rold@example.com,Old\nnew@example.com,New\n';
+  writeFileSync(mixed, text);
+  assert.throws(() => addSubscriber(mixed, 'old@example.com'), /mixes line endings/);
+  assert.equal(readFileSync(mixed, 'utf8'), text);
+});
+
 test('the server refuses to start when signups would land on the suppression list', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-'));
   const result = await expectStartupFailure({
@@ -163,17 +254,23 @@ async function signupServer(t, extraEnv = {}) {
     body: new URLSearchParams(fields),
   }).then(async (res) => ({ status: res.status, body: await res.text(), headers: res.headers }));
   const confirmPage = (token) => get(server.base, `/subscribe/confirm?token=${encodeURIComponent(token)}`, { host: HOST });
-  const confirm = (token) => fetch(`${server.base}/subscribe/confirm`, {
+  /** Sends a token to the confirm endpoint as it is, without opening the page. */
+  const postToken = (token) => fetch(`${server.base}/subscribe/confirm`, {
     method: 'POST',
     headers: { host: HOST, origin: PUBLIC, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ token }),
   }).then(async (res) => ({ status: res.status, body: await res.text() }));
+  /** What a person does: open the link, then press Confirm on the page it shows. */
+  const confirm = async (token) => postToken(formToken((await confirmPage(token)).data) || token);
   const mailTo = async (address, count = 1) => {
     for (let i = 0; i < 100 && sink.messages.filter((m) => m.to[0] === `<${address}>`).length < count; i++) await wait(50);
     return sink.messages.filter((m) => m.to[0] === `<${address}>`);
   };
-  return { sink, server, dir, listPath, submit, confirmPage, confirm, mailTo };
+  return { sink, server, dir, listPath, submit, confirmPage, postToken, confirm, mailTo };
 }
+
+/** The token in the form of a confirmation page, or ''. */
+const formToken = (html) => /name="token" value="([^"]+)"/.exec(String(html))?.[1] || '';
 
 /** The confirmation link inside a captured message (quoted-printable decoded). */
 function linkIn(message) {
@@ -220,7 +317,7 @@ test('double opt-in: the form mails a link, and only confirming adds the address
   assert.match(done.body, /subscription is confirmed/i);
   const rows = readFileSync(s.listPath, 'utf8').trim().split('\n');
   assert.equal(rows[0], 'email,name,subscribed,consent_source,consent_notice');
-  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-[^,]+Z,https:\/\/mail\.example\.com\/subscribe,$/);
+  assert.match(rows[1], /^reader@example\.com,Rea Der,20\d\d-[^,]+Z,https:\/\/blog\.example,$/);
 
   const again = await s.confirm(tokenOf(link));
   assert.equal(again.status, 200);
@@ -237,7 +334,8 @@ test('double opt-in: the form mails a link, and only confirming adds the address
 test('a burst of confirmations for one address adds one row', async (t) => {
   const s = await signupServer(t);
   const token = signConfirmToken('reader@example.com', SECRET);
-  const codes = (await Promise.all(Array.from({ length: 8 }, () => s.confirm(token)))).map((r) => r.status);
+  const shown = formToken((await s.confirmPage(token)).data);
+  const codes = (await Promise.all(Array.from({ length: 8 }, () => s.postToken(shown)))).map((r) => r.status);
   assert.deepEqual(codes, Array(8).fill(200));
   assert.equal(readFileSync(s.listPath, 'utf8').match(/reader@example\.com/g).length, 1);
 });
@@ -250,7 +348,70 @@ test('the signup notice is shown escaped on both pages and saved with the subscr
   assert.match((await s.confirmPage(token)).data, shown);
 
   assert.equal((await s.confirm(token)).status, 200);
-  assert.match(readFileSync(s.listPath, 'utf8'), /,https:\/\/mail\.example\.com\/subscribe,Weekly <b>news<\/b> & offers\n$/);
+  assert.match(readFileSync(s.listPath, 'utf8'), /,unknown,Weekly <b>news<\/b> & offers\n$/);
+});
+
+test('only the notice and list a person was shown are recorded', async (t) => {
+  const [a, b, c] = await Promise.all([
+    signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice A' }),
+    signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice B' }), // the same install after a restart
+    signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice A', MAILROOM_SIGNUP_LIST: 'other.csv' }),
+  ]);
+  const link = signConfirmToken('reader@example.com', SECRET);
+
+  const unopened = await a.postToken(link);
+  assert.match(unopened.body, /Notice A/);
+  assert.doesNotMatch(unopened.body, /You are subscribed/);
+  assert.equal(existsSync(a.listPath), false, 'nothing is recorded for a page that was never opened');
+
+  const shownA = formToken((await a.confirmPage(link)).data);
+  const stale = await b.postToken(shownA);
+  assert.match(stale.body, /changed/i);
+  assert.match(stale.body, /Notice B/);
+  assert.equal(existsSync(b.listPath), false, 'notice A was shown, so B is not recorded');
+  assert.match((await b.postToken(formToken(stale.body))).body, /You are subscribed/);
+  assert.match(readFileSync(b.listPath, 'utf8'), /,Notice B\n$/);
+
+  assert.match((await c.postToken(shownA)).body, /changed/i);
+  assert.equal(existsSync(join(c.dir, 'data', 'other.csv')), false, 'another list needs a new confirmation');
+
+  assert.match((await a.postToken(shownA)).body, /You are subscribed/);
+  assert.match(readFileSync(a.listPath, 'utf8'), /,Notice A\n$/);
+});
+
+test('a link mailed under other signup details says that they changed', async (t) => {
+  const [a, b] = await Promise.all([
+    signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice A' }),
+    signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice B' }),
+  ]);
+  await a.submit({ email: 'reader@example.com' });
+  const link = tokenOf(linkIn((await a.mailTo('reader@example.com'))[0]));
+  assert.doesNotMatch((await a.confirmPage(link)).data, /changed/i);
+  const page = (await b.confirmPage(link)).data;
+  assert.match(page, /changed/i);
+  assert.match(page, /Notice B/);
+});
+
+test('the consent source is the site the form was on', async (t) => {
+  const s = await signupServer(t);
+  const from = { blog: 'https://blog.example', own: PUBLIC, sandboxed: 'null', junk: 'javascript:alert(1)' };
+  for (const [who, origin] of Object.entries(from)) {
+    await s.submit({ email: `${who}@example.com` }, { origin });
+    await s.confirm(tokenOf(linkIn((await s.mailTo(`${who}@example.com`))[0])));
+  }
+  const sources = readFileSync(s.listPath, 'utf8').trim().split('\n').slice(1).map((row) => row.split(',')[3]);
+  assert.deepEqual(sources, ['https://blog.example', PUBLIC, 'unknown', 'unknown']);
+});
+
+test('a link mailed by an earlier version still works after its page is shown', async (t) => {
+  const s = await signupServer(t, { MAILROOM_SIGNUP_NOTICE: 'Notice' });
+  const key = createHmac('sha256', SECRET).update('mailroom-signup-confirm-v1').digest();
+  const payload = Buffer.from(JSON.stringify({ e: 'early@example.com', n: 'Early', x: Date.now() + 60_000 })).toString('base64url');
+  const old = `${payload}.${createHmac('sha256', key).update(payload).digest('base64url')}`;
+  assert.match((await s.postToken(old)).body, /Notice/);
+  assert.equal(existsSync(s.listPath), false);
+  assert.match((await s.confirm(old)).body, /You are subscribed/);
+  assert.match(readFileSync(s.listPath, 'utf8'), /\nearly@example\.com,Early,[^,]+,unknown,Notice\n$/);
 });
 
 test('the public pages let the browser name their own origin when they post back', async (t) => {

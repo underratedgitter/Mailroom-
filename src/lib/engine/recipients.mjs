@@ -7,14 +7,20 @@ import { badRequest } from '../errors.mjs';
 
 // ── CSV ──────────────────────────────────────────────────────────────
 /**
- * Minimal CSV reader: quoted fields, embedded delimiters, CRLF, BOM. The first
- * row holds the lower-cased column names; blank rows are dropped.
+ * Minimal CSV reader: quoted fields, embedded delimiters, LF, CRLF or CR line
+ * endings, BOM. The first row holds the lower-cased column names; blank rows
+ * are dropped. `mixed` marks a file with lone CRs among its LF line endings:
+ * they are ignored as before, although each may have been meant to end a row.
  * @param {string} raw
- * @returns {{ delimiter: string, rows: string[][] }}
+ * @returns {{ delimiter: string, newline: string, mixed: boolean, rows: string[][] }}
  */
 export function csvTable(raw) {
   const text = String(raw).replace(/^\uFEFF/, '');
-  const header = text.split('\n')[0];
+  // Without the quoted text, only real separators and line breaks are left.
+  const bare = text.replace(/"[^"]*(?:"|$)/g, '""');
+  const newline = bare.includes('\r') && !bare.includes('\n') ? '\r' : '\n';
+  const mixed = newline === '\n' && /\r(?![\r\n]|$)/.test(bare);
+  const header = bare.split(newline, 1)[0];
   const count = (/** @type {string} */ ch) => header.split(ch).length - 1;
   const delimiter = count('\t') > count(',') && count('\t') >= count(';')
     ? '\t'
@@ -33,7 +39,7 @@ export function csvTable(raw) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '\n') line++;
+    if (ch === newline) line++;
     if (quoted) {
       if (ch === '"') {
         if (text[i + 1] === '"') { field += '"'; i++; }
@@ -43,7 +49,7 @@ export function csvTable(raw) {
     }
     if (ch === '"') { quoted = true; quoteLine = line; continue; }
     if (ch === delimiter) { row.push(field); field = ''; continue; }
-    if (ch === '\n') {
+    if (ch === newline) {
       row.push(field); field = '';
       if (row.some((c) => c.trim() !== '')) rows.push(row);
       row = [];
@@ -57,7 +63,7 @@ export function csvTable(raw) {
   if (row.some((c) => c.trim() !== '')) rows.push(row);
 
   if (rows.length) rows[0] = rows[0].map((h) => h.trim().toLowerCase());
-  return { delimiter, rows };
+  return { delimiter, newline, mixed, rows };
 }
 
 /**

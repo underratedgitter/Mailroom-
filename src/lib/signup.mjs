@@ -8,10 +8,16 @@
 // Confirmation tokens are signed with a key derived from the unsubscribe
 // secret for this one purpose, so an unsubscribe link cannot confirm a
 // signup and a confirmation link cannot unsubscribe anyone.
+//
+// The mailed token only opens the confirmation page. The form on that page
+// carries a second token, marked as shown and bound to the notice and list it
+// was rendered with; only that one subscribes, so the consent record can never
+// name a notice the person did not see.
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { signupPathProblem } from './config.mjs';
 import { columnRoles, csvRowsToCsv, emailRe, parseRecipients } from './core.mjs';
 import { csvRow, csvTable } from './engine/recipients.mjs';
 import { errMsg } from './errors.mjs';
@@ -47,16 +53,27 @@ export function mailboxKey(email) {
 export const isSignupAddress = (email) => email.length <= MAX_EMAIL_LENGTH && emailRe.test(email);
 
 /**
+ * What a person agrees to, as a short keyed digest for the token.
+ * @param {string} list the signup list's file name
+ * @param {string} notice
+ * @param {string} secret
+ */
+export const consentTerms = (list, notice, secret) =>
+  createHmac('sha256', keyFor(secret)).update(JSON.stringify([list, notice])).digest('base64url').slice(0, 22);
+
+/**
  * @param {unknown} email
  * @param {unknown} secret
- * @param {{ name?: string, now?: number, ttlMs?: number }} [options]
+ * @param {{ name?: string, now?: number, ttlMs?: number, expires?: number, source?: string, terms?: string, shown?: boolean }} [options]
+ *   `source` is the site the form was on, `terms` a consentTerms() digest, and
+ *   `shown` marks the token of a confirmation page that displayed those terms
  * @returns {string} the token, or '' when the address or secret is unusable
  */
-export function signConfirmToken(email, secret, { name = '', now = Date.now(), ttlMs = CONFIRM_TTL_MS } = {}) {
+export function signConfirmToken(email, secret, { name = '', now = Date.now(), ttlMs = CONFIRM_TTL_MS, expires = now + ttlMs, source = '', terms = '', shown = false } = {}) {
   const address = String(email ?? '').trim().toLowerCase();
   const key = String(secret ?? '').trim();
   if (!isSignupAddress(address) || !key) return '';
-  const payload = Buffer.from(JSON.stringify({ e: address, n: cleanName(name), x: now + ttlMs }), 'utf8').toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ e: address, n: cleanName(name), x: expires, s: source, t: terms, p: shown }), 'utf8').toString('base64url');
   return `${payload}.${createHmac('sha256', keyFor(key)).update(payload).digest('base64url')}`;
 }
 
@@ -64,7 +81,8 @@ export function signConfirmToken(email, secret, { name = '', now = Date.now(), t
  * @param {unknown} token
  * @param {string[]} secrets the current secret first, then any previous ones
  * @param {number} [now]
- * @returns {{ email: string, name: string, expired: boolean } | null} null when the token is not ours
+ * @returns {{ email: string, name: string, expired: boolean, expires: number, source: string, terms: string, shown: boolean } | null}
+ *   null when the token is not ours; links mailed by earlier versions have no source or terms
  */
 export function verifyConfirmToken(token, secrets, now = Date.now()) {
   const parts = String(token ?? '').split('.');
@@ -79,7 +97,15 @@ export function verifyConfirmToken(token, secrets, now = Date.now()) {
   try {
     const body = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (typeof body?.e !== 'string' || !isSignupAddress(body.e) || !Number.isFinite(body.x)) return null;
-    return { email: body.e, name: cleanName(body.n), expired: now > body.x };
+    return {
+      email: body.e,
+      name: cleanName(body.n),
+      expired: now > body.x,
+      expires: body.x,
+      source: String(body.s ?? ''),
+      terms: String(body.t ?? ''),
+      shown: body.p === true,
+    };
   } catch {
     return null;
   }
@@ -102,18 +128,23 @@ function hasMember(raw, address) {
  * @returns {ReturnType<typeof csvTable>}
  */
 function readTable(raw) {
+  let table;
   try {
-    return csvTable(raw);
+    table = csvTable(raw);
   } catch (err) {
     // Not the visitor's mistake: keep it a server error, so it is logged and not shown to them.
     throw new Error(`Cannot read the signup list: ${errMsg(err)}`, { cause: err });
   }
+  // Rows hidden behind a lone CR would be missed when looking for the address.
+  if (table.mixed) throw new Error('Cannot read the signup list: it mixes line endings (lone CR and LF). Save it again as CSV');
+  return table;
 }
 
 /**
  * Replaces the list in one step, so a process that stops midway leaves either
  * the old list or the new one, never half a row. Links are followed and the
- * file keeps its permissions.
+ * file keeps its permissions. The temporary file is always a new one with a
+ * random name, so a file or link planted in a shared folder is never written to.
  * @param {string} listPath
  * @param {string | Buffer} content
  */
@@ -121,10 +152,15 @@ function replaceList(listPath, content) {
   const exists = existsSync(listPath);
   const target = exists ? realpathSync(listPath) : listPath;
   const mode = exists ? statSync(target).mode & 0o777 : undefined;
-  const staging = `${target}.${process.pid}.tmp`;
+  const staging = `${target}.${randomBytes(8).toString('hex')}.tmp`;
+  const fd = openSync(staging, 'wx', mode ?? 0o666);
   try {
-    writeFileSync(staging, content, { mode });
-    if (mode !== undefined) chmodSync(staging, mode); // the umask may have narrowed it
+    try {
+      if (mode !== undefined) fchmodSync(fd, mode); // the umask may have narrowed it
+      writeFileSync(fd, content);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(staging, target);
   } catch (err) {
     rmSync(staging, { force: true });
@@ -142,10 +178,14 @@ function replaceList(listPath, content) {
  * @param {string} email
  * @param {string} [name]
  * @param {Date} [at]
- * @param {{ source?: string, notice?: string }} [consent] where consent was given and the notice shown there
+ * @param {{ source?: string, notice?: string, suppressionPath?: string }} [options] the site the form was on, the
+ *   notice shown on the confirmation page, and the do-not-email list this must not be
  * @returns {'added' | 'already'}
  */
-export function addSubscriber(listPath, email, name = '', at = new Date(), { source = '', notice = '' } = {}) {
+export function addSubscriber(listPath, email, name = '', at = new Date(), { source = '', notice = '', suppressionPath = '' } = {}) {
+  // Checked at startup too, but links can change while the server runs.
+  const problem = suppressionPath && signupPathProblem(listPath, suppressionPath);
+  if (problem) throw new Error(problem);
   const address = email.trim().toLowerCase();
   const bytes = existsSync(listPath) ? readFileSync(listPath) : Buffer.alloc(0);
   const raw = bytes.toString('utf8');
@@ -157,7 +197,7 @@ export function addSubscriber(listPath, email, name = '', at = new Date(), { sou
     return 'added';
   }
 
-  const { delimiter, rows: [columns = []] } = readTable(raw);
+  const { delimiter, newline, rows: [columns = []] } = readTable(raw);
   if (!columnRoles(columns).some((column) => column.role === 'email')) {
     throw new Error('The signup list has no email column; it must be a CSV with an email header');
   }
@@ -165,7 +205,7 @@ export function addSubscriber(listPath, email, name = '', at = new Date(), { sou
 
   // The existing bytes are kept as they are, whatever encoding they are in.
   const row = csvRow(columns, record, delimiter);
-  replaceList(listPath, Buffer.concat([bytes, Buffer.from(`${raw.endsWith('\n') ? '' : '\n'}${row}\n`)]));
+  replaceList(listPath, Buffer.concat([bytes, Buffer.from(`${raw.endsWith(newline) ? '' : newline}${row}${newline}`)]));
   return 'added';
 }
 

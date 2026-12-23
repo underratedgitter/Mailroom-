@@ -12,8 +12,8 @@
 - Missed scheduled campaigns stay on the Schedule page until you send, reschedule or discard them, and sending one clears its earlier error.
 - Campaign reports show unconfirmed deliveries, and sends without a campaign name are kept apart from a campaign named `(untagged)`. Exporting unnamed sends through the API now needs `untagged=1`.
 - Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
-- Mailroom refuses to start when `MAILROOM_SIGNUP_LIST` is the suppression list. Signups now work with quoted, semicolon and tab separated lists, and an interrupted write cannot damage the list.
-- New signup lists record `consent_source` and `consent_notice`. Set `MAILROOM_SIGNUP_NOTICE` to show consent text on the signup and confirmation pages.
+- Mailroom refuses to start when `MAILROOM_SIGNUP_LIST` is the suppression list. Signups now work with quoted, semicolon and tab separated lists and CR line endings, and an interrupted write cannot damage the list.
+- New signup lists record `consent_source` and `consent_notice`. Set `MAILROOM_SIGNUP_NOTICE` to show consent text on the signup and confirmation pages. Only the text a person was shown is recorded.
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
 
 ## 2.2.0 (2026-12-18)

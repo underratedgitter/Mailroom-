@@ -348,9 +348,11 @@ to any one inbox, counting `+tag` and Gmail dot variants as one). These
 confirmation mails go through your SMTP account but are not counted by
 `MAX_PER_HOUR` and the other sending limits. Behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
 the real client. New lists get `email,name,subscribed,consent_source,consent_notice`
-columns: when consent was confirmed, the signup address it came through, and the
-`MAILROOM_SIGNUP_NOTICE` text shown on the form and the confirmation page. An
-existing list keeps its own columns and separator. Nothing in these pages tracks visitors.
+columns: when consent was confirmed, the site the form was on (as the browser reported
+it, or `unknown`), and the `MAILROOM_SIGNUP_NOTICE` text on the confirmation page they
+agreed to; if the notice or list changes first, the page asks again. An existing list keeps
+its own columns and separator. Run one server per data folder: two sharing one can lose a
+confirmation. Nothing in these pages tracks visitors.
 
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and

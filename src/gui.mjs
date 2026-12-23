@@ -45,7 +45,7 @@ import {
   describeInterruption,
 } from './lib/core.mjs';
 import { missingSmtpFields, previousUnsubscribeSecrets } from './lib/mailer.mjs';
-import { addSubscriber, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
+import { addSubscriber, consentTerms, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
@@ -75,6 +75,7 @@ const SUPPRESSION_PATH = defaultSuppressionPath();
 const SIGNUP_LIST = String(process.env.MAILROOM_SIGNUP_LIST || '').trim();
 const SIGNUP_PATH = SIGNUP_LIST ? join(DATA_DIR, SIGNUP_LIST) : '';
 // Shown where people sign up and confirm, and saved with each new subscriber.
+// The text is compared and recorded exactly as it is displayed.
 const SIGNUP_NOTICE = String(process.env.MAILROOM_SIGNUP_NOTICE || '').replace(/\s+/g, ' ').trim();
 const SIGNUP_NOTICE_HTML = SIGNUP_NOTICE ? `<p>${escapeHtml(SIGNUP_NOTICE)}</p>` : '';
 const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(STATE_ROOT, 'logs', 'schedule.json'));
@@ -414,14 +415,31 @@ const SIGNUP_FORM = (/** @type {string} */ action) => `<form method="POST" actio
   <button type="submit">Subscribe</button>
 </form>`;
 
+/** The digest of what a visitor agrees to now. */
+const currentTerms = () => consentTerms(SIGNUP_LIST, SIGNUP_NOTICE, loadOrCreateUnsubscribeSecret());
+
+/**
+ * The site a signup form was on, as the browser reported it. Only the origin
+ * is known: browsers do not name the page to another site.
+ * @param {IncomingMessage} req
+ */
+function formSite(req) {
+  try {
+    const { protocol, origin } = new URL(String(req.headers.origin || ''));
+    if (/^https?:$/.test(protocol) && origin.length <= 255) return origin;
+  } catch { /* missing or "null" */ }
+  return 'unknown';
+}
+
 /**
  * Mails the confirmation link. Nothing is added to the list until it is used.
  * @param {string} email
  * @param {string} name
+ * @param {string} source
  */
-async function sendConfirmation(email, name) {
+async function sendConfirmation(email, name, source) {
   const cfg = resolveSmtpConfig();
-  const token = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name });
+  const token = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name, source, terms: currentTerms() });
   const link = `${cfg.publicUrl}/subscribe/confirm?token=${encodeURIComponent(token)}`;
   const mailer = createMailer(cfg);
   try {
@@ -487,7 +505,8 @@ async function handleSignup(req, res, url, kind) {
     // After the reply, so the time it took does not depend on the address.
     if (!known) {
       const name = form.get('name') || '';
-      setImmediate(() => sendConfirmation(email, name).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
+      const source = formSite(req);
+      setImmediate(() => sendConfirmation(email, name, source).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
     }
     return;
   }
@@ -509,23 +528,30 @@ async function handleSignup(req, res, url, kind) {
     const formPath = pathname.replace(/\/confirm$/, '');
     return renderPage(res, 410, { title: 'Link expired', heading: 'Link expired', message: `This confirmation link has expired. <a href="${escapeHtml(formPath)}">Sign up again</a> to get a new one.` });
   }
-  if (req.method === 'GET') {
-    // A mail scanner may open the link; only the button subscribes.
+  const terms = currentTerms();
+  const { email, name, expires, source } = verified;
+  // A mail scanner may open the link; only the button subscribes. And only the
+  // button of a page that showed the current notice for the current list: the
+  // form may have been on another site, and a restart can change either.
+  if (req.method === 'GET' || !verified.shown || verified.terms !== terms) {
+    const changed = verified.terms && verified.terms !== terms
+      ? ' The signup details have changed since you last saw them, so please check them before you confirm.' : '';
+    const shownToken = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name, expires, source, terms, shown: true });
     return renderPage(res, 200, {
       title: 'Confirm your subscription',
       heading: 'Confirm your subscription?',
-      message: `Subscribe <code>${escapeHtml(verified.email)}</code>.`,
-      // The form may have been on another site, so this is the page sure to have shown the notice.
-      form: SIGNUP_NOTICE_HTML + tokenForm(pathname, token, 'Confirm subscription'),
+      message: `Subscribe <code>${escapeHtml(email)}</code>.${changed}`,
+      form: SIGNUP_NOTICE_HTML + tokenForm(pathname, shownToken, 'Confirm subscription'),
     });
   }
   // Suppression is checked again: the address may have opted out since it signed up.
   if (isSuppressed(SUPPRESSION_PATH, verified.email)) {
     return renderPage(res, 200, { title: 'Not added', heading: 'Not added', message: `<code>${escapeHtml(verified.email)}</code> is on the unsubscribe list, so it was not added.` });
   }
-  addSubscriber(SIGNUP_PATH, verified.email, verified.name, new Date(), {
-    source: `${resolveSmtpConfig().publicUrl}/subscribe`,
+  addSubscriber(SIGNUP_PATH, email, name, new Date(), {
+    source: source || 'unknown',
     notice: SIGNUP_NOTICE,
+    suppressionPath: SUPPRESSION_PATH,
   });
   return renderPage(res, 200, {
     title: 'Subscribed',

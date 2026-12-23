@@ -241,6 +241,7 @@ test('signed /unsubscribe works without login, keeps GET side-effect-free, suppr
   }, { cookie });
   assert.equal(preview.status, 200);
   assert.deepEqual(preview.data.warnings, []);
+  assert.deepEqual(preview.data.senderWarnings, []);
   const mPrev = preview.data.html.match(/href="https:\/\/mail\.example\.org\/unsubscribe\?token=([^"&]+)"/);
   assert.ok(mPrev, 'preview must contain signed unsubscribe URL');
 

@@ -28,7 +28,7 @@ import {
   uncertainAddresses,
 } from '../lib/core.mjs';
 import { badRequest, errMsg } from '../lib/errors.mjs';
-import { unsubscribeLink } from '../lib/mailer.mjs';
+import { senderWarnings, unsubscribeLink } from '../lib/mailer.mjs';
 import { intParam, paginate } from './index.mjs';
 import { assetsDirFor, realRoot, rel, safePath } from './templates.mjs';
 
@@ -354,6 +354,7 @@ function previewFor(input, state, body) {
     columns,
     placeholders: placeholdersFor(`${input.templateHtml} ${input.subject}`, columns),
     warnings: linkWarnings(raw, { unsubscribe: unsubscribeLink(cfg, rec._email) }),
+    senderWarnings: senderWarnings(cfg, input.parsed.recipients.length),
   };
 }
 

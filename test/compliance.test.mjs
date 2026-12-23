@@ -19,7 +19,7 @@ import {
   verifyUnsubscribeToken,
   loadOrCreateUnsubscribeSecret,
 } from '../src/lib/core.mjs';
-import { resolveSmtpConfig, configIssue, unsubscribeLink } from '../src/lib/mailer.mjs';
+import { resolveSmtpConfig, configIssue, senderWarnings, unsubscribeLink } from '../src/lib/mailer.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
 const workDir = () => mkdtempSync(join(tmpdir(), 'mailroom-compliance-'));
@@ -75,6 +75,30 @@ test('a sent message carries both a plain-text and an HTML part', async () => {
   assert.match(message.data, /Content-Type: text\/plain/i);
   assert.match(message.data, /Content-Type: text\/html/i);
   assert.match(message.data, /Hello Priya/);
+});
+
+// ── Sender setup ────────────────────────────────────────────────────
+const senderCodes = (env, recipients = 10) => senderWarnings(resolveSmtpConfig({
+  SMTP_HOST: 'smtp.example.net', SMTP_USER: 'desk@example.org', SMTP_PASS: 'p', EMAIL_FROM: 'Desk <desk@news.example.org>', ...env,
+}), recipients).map((warning) => warning.code);
+
+test('a From domain that cannot align with the sign-in domain is flagged before sending', () => {
+  assert.deepEqual(senderCodes({}), []);
+  assert.deepEqual(senderCodes({ SMTP_USER: 'me@gmail.com' }), ['sender-alignment']);
+  assert.deepEqual(senderCodes({ SMTP_USER: 'me@one.co.uk', EMAIL_FROM: 'me@two.co.uk' }), ['sender-alignment']);
+  assert.deepEqual(senderCodes({ SMTP_USER: 'me@one.co.uk', EMAIL_FROM: 'me@mail.one.co.uk' }), []);
+  // An API-key login says nothing about the domain, unless nobody else may sign for it.
+  assert.deepEqual(senderCodes({ SMTP_USER: 'apikey' }), []);
+  assert.deepEqual(senderCodes({ SMTP_USER: 'apikey', EMAIL_FROM: 'me@gmail.com' }), ['sender-alignment']);
+  assert.deepEqual(senderCodes({ SMTP_USER: 'me@gmail.com', EMAIL_FROM: 'me@gmail.com' }), []);
+  assert.deepEqual(senderCodes({ SMTP_HOST: '127.0.0.1', SMTP_USER: 'me@gmail.com' }), []);
+});
+
+test('bulk-sized lists without one-click unsubscribe are flagged', () => {
+  assert.deepEqual(senderCodes({}, 4999), []);
+  assert.deepEqual(senderCodes({}, 5000), ['no-one-click']);
+  assert.deepEqual(senderCodes({ UNSUBSCRIBE_URL: 'https://unsub.example.org/u?e={email}' }, 5000), []);
+  assert.deepEqual(senderCodes({ MAILROOM_PUBLIC_URL: 'https://mail.example.org', MAILROOM_UNSUBSCRIBE_SECRET: 'test-secret-0123456789' }, 5000), []);
 });
 
 // ── List-Unsubscribe ────────────────────────────────────────────────

@@ -505,7 +505,13 @@ sends alike:
   one-click pair (`List-Unsubscribe: <https://...>` plus
   `List-Unsubscribe-Post: List-Unsubscribe=One-Click`), with `{email}` replaced
   by the URL-encoded recipient. Without a URL there is no `-Post` header,
-  because one-click is only valid with HTTPS.
+  because one-click is only valid with HTTPS. The pre-send review warns when a
+  list of 5,000 or more would go out without it, since Gmail and Yahoo require
+  it from senders of that size.
+- **Sender alignment.** The pre-send review and the CLI warn when the From domain
+  differs from the domain you sign in with, or is a mailbox provider's own
+  domain sent through another service: DMARC then usually fails. This is a check
+  of your settings, not of the DKIM signature your provider adds.
 - **To line.** When the list has a name for a recipient, the To header reads
   `Priya Shah <priya@example.com>` (quoted and encoded as needed; a name cannot
   add headers); otherwise just the address.
@@ -608,7 +614,8 @@ What stays with you, because it cannot be done from inside the app:
   `--suppress` or the UI.
 - **The one-click endpoint** must be public HTTPS; the Mailroom UI is not
   (and should not be) exposed that way.
-- **Keep spam complaints under 0.3 %** (Google's threshold), a postal address in
+- **Keep spam complaints under 0.3 %** (Google's threshold; watch your rate in
+  [Google Postmaster Tools](https://postmaster.google.com)), a postal address in
   the template footer where your jurisdiction requires it (CAN-SPAM), and only
   mail people who asked for it.
 

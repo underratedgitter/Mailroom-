@@ -62,7 +62,7 @@ import {
   rateLimitsFromEnv,
 } from './lib/core.mjs';
 import { loadConfig, smtpProblems } from './lib/config.mjs';
-import { missingSmtpFields, configIssue } from './lib/mailer.mjs';
+import { missingSmtpFields, configIssue, senderWarnings } from './lib/mailer.mjs';
 import { errMsg } from './lib/errors.mjs';
 
 // Same settings the browser writes: ./.env or ~/.mailroom/config.env.
@@ -203,6 +203,7 @@ try {
 }
 if (held) console.log(`  suppressed ${held} (will skip)`);
 if (campaignId) console.log(`  campaign  ${campaignId}`);
+for (const warning of cfg.configured ? senderWarnings(cfg, recipients.length) : []) console.log(`  WARNING   ${warning.message}`);
 
 // ── Preview (default) — works without credentials ───────────────────
 if (!values.send && !values.test && !values.dump) {

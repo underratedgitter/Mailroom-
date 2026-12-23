@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
 import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
-import { resolveInput } from './recipients.mjs';
+import { inlineAssetsHash, resolveInput, snapshotInlineAssets } from './recipients.mjs';
 import { delayFrom, runningJob, startCampaign } from './send.mjs';
 import { complianceIssue } from './settings.mjs';
 import { assetsDirFor, rel, safePath } from './templates.mjs';
@@ -23,6 +23,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
  *   subject: string,
  *   template: string,
  *   templateHash?: string,
+ *   assetsHash?: string,
  *   delay: number,
  *   recipients: ScheduledRecipient[],
  *   status: string,
@@ -176,6 +177,14 @@ async function fireScheduled(entry, state) {
     }));
     if (!recipients.length) throw new Error('The scheduled list has no recipients');
 
+    // Sending from this snapshot keeps an image replaced during the run out of it.
+    const cfg = resolveSmtpConfig();
+    const inlineAssets = snapshotInlineAssets({ assetsDir: template.assetsDir, templateHtml: template.html, parsed: { recipients } }, cfg);
+    if (entry.assetsHash && inlineAssetsHash(inlineAssets) !== entry.assetsHash) {
+      throw new Error(`Images changed since scheduling: the images in ${entry.template} are no longer what was approved. Check them, then schedule the campaign again.`);
+    }
+
+    const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
     const job = startCampaign({
       parsed: { recipients },
       templateHtml: template.html,
@@ -183,8 +192,8 @@ async function fireScheduled(entry, state) {
       assetsDir: template.assetsDir,
       subject: entry.subject,
       campaignId,
-      alreadySent: sentAddresses(readLog(state.logPath), campaignId),
-    }, state, { delay: delayFrom(entry.delay), actor: entry.createdBy ?? null, scheduleId: entry.id });
+      alreadySent,
+    }, state, { delay: delayFrom(entry.delay), cfg, inlineAssets, actor: entry.createdBy ?? null, scheduleId: entry.id });
     job.scheduleId = entry.id;
 
     const summary = /** @type {JobSummary | null} */ (await job.finished);
@@ -208,7 +217,10 @@ async function fireScheduled(entry, state) {
       // The run ended early on its own (a fatal SMTP reply, or too many
       // transport failures in a row) with recipients never attempted.
       const haltedEarly = Boolean(summary?.stopped) && (summary?.remaining || 0) > 0;
-      entry.status = summary?.error || haltedEarly || (!summary?.sent && summary?.failed) ? 'failed' : 'sent';
+      const { sent, failed, uncertain = 0 } = entry.result;
+      const nobodyMailed = !sent && !failed && !uncertain && !countAlreadySent(recipients, alreadySent);
+      entry.status = summary?.error || haltedEarly || nobodyMailed || (!sent && (failed || uncertain)) ? 'failed' : 'sent';
+      if (nobodyMailed) entry.error = 'Nobody was mailed: every recipient is suppressed or has an unconfirmed earlier attempt';
       if (haltedEarly && !summary?.error) {
         const fatal = [...job.events].reverse().find((event) => event.type === 'fatal');
         entry.error = fatal && 'error' in fatal ? String(fatal.error) : 'The run stopped before every recipient was attempted';
@@ -257,11 +269,12 @@ async function tick(state) {
     let changed = false;
 
     // Keep the queue file from growing forever: finished entries are history,
-    // not state, and 60 days of it is plenty.
+    // not state, and 60 days of it is plenty. A missed one still waits for
+    // someone to send, reschedule or discard it.
     const cutoff = now - 60 * 24 * 60 * 60 * 1000;
     for (let i = list.length - 1; i >= 0; i--) {
       const entry = list[i];
-      const finished = entry.status !== 'pending' && entry.status !== 'sending';
+      const finished = entry.status !== 'pending' && entry.status !== 'sending' && entry.status !== 'missed';
       if (finished && Date.parse(entry.at) < cutoff) {
         list.splice(i, 1);
         changed = true;
@@ -394,6 +407,7 @@ export const routes = [
         subject: input.subject,
         template: rel(input.templatePath, state),
         templateHash: sha256(input.templateHtml),
+        assetsHash: inlineAssetsHash(snapshotInlineAssets(input, smtp)),
         delay: delayFrom(body.delay),
         recipients: input.parsed.recipients.map((r) => ({
           email: r._email,
@@ -461,6 +475,7 @@ export const routes = [
       if (runningJob()) return fail(409, 'A campaign is already running');
       entry.at = new Date().toISOString();
       entry.status = 'pending';
+      entry.error = null;
       writeSchedule(list, state);
       appendAudit(state.auditPath, user?.username ?? null, 'schedule.run_now', { scheduleId: entry.id, campaign: entry.campaign });
       tick(state).catch(() => {});

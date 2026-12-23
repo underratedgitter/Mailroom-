@@ -31,11 +31,11 @@ const sentLines = (path) => readFileSync(path, 'utf8').trim().split('\n').filter
   .filter((e) => e.status === 'sent');
 
 /** Runs the real CLI against the sink; the returned handle exposes its output. */
-function runCli(dir, sinkPort, extra = []) {
+function runCli(dir, sinkPort, extra = [], campaign = ['--campaign', 'cli-stop']) {
   writeFileSync(join(dir, 'r.csv'), 'email,name\na@example.com,A\nb@example.com,B\nc@example.com,C\nd@example.com,D\n');
   writeFileSync(join(dir, 't.html'), '<p>{{name}}</p>');
   const child = spawn(process.execPath, [
-    SEND, '--csv', 'r.csv', '--html', 't.html', '--subject', 'Hi', '--campaign', 'cli-stop',
+    SEND, '--csv', 'r.csv', '--html', 't.html', '--subject', 'Hi', ...campaign,
     '--log', 'sent.jsonl', '--send', ...extra,
   ], {
     cwd: dir,
@@ -85,6 +85,23 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
     assert.equal(sentLines(join(dir, 'sent.jsonl')).length, 4);
   });
 }
+
+test('CLI: the resume instructions of a campaign without a name do not mail anyone twice', async (t) => {
+  const sink = await startSmtpSink();
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-cli-untagged-'));
+  t.after(async () => { await sink.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  const cli = runCli(dir, sink.port, ['--delay', '3000'], []);
+  await until(() => /\[1\/4\] sent/.test(cli.stdout()), 'the first message');
+  cli.child.kill('SIGINT');
+  await exited(cli.child);
+  // A name added on the re-run would not match the unnamed log entries, so everyone would be mailed again.
+  assert.match(cli.stderr(), /Run the same command again, still without --campaign,/);
+
+  const again = runCli(dir, sink.port, ['--delay', '0'], []);
+  assert.equal((await exited(again.child)).code, 0, again.stderr());
+  assert.equal(sink.messages.length, 4);
+});
 
 async function configure(base, sinkPort) {
   const saved = await post(base, '/api/settings', {

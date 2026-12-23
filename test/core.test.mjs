@@ -235,6 +235,21 @@ test('campaignSummaries counts outcomes per campaign', () => {
   ]);
 });
 
+test('sends without a campaign name stay apart from a campaign named "(untagged)"', () => {
+  const entries = [
+    { email: 'unnamed@b.co', status: 'sent', campaign: null, at: '2026-01-01T00:00:00Z' },
+    { email: 'named@b.co', status: 'sent', campaign: '(untagged)', at: '2026-01-01T00:00:01Z' },
+    { email: 'named2@b.co', status: 'failed', campaign: '(untagged)', at: '2026-01-01T00:00:02Z' },
+  ];
+  assert.deepEqual(campaignSummaries(entries).map(({ id, untagged, sent, failed }) => ({ id, untagged, sent, failed })), [
+    { id: '(untagged)', untagged: false, sent: 1, failed: 1 },
+    { id: '(untagged)', untagged: true, sent: 1, failed: 0 },
+  ]);
+  const sent = (campaign) => campaignDeliveryLists(entries, [], campaign).sent.map((row) => row.email);
+  assert.deepEqual(sent('(untagged)'), ['named@b.co']);
+  assert.deepEqual(sent(null), ['unnamed@b.co']);
+});
+
 test('the send log rotates by size and resume still sees every archive', () => {
   const dir = workDir();
   const logPath = join(dir, 'sent.jsonl');

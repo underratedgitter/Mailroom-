@@ -12,7 +12,7 @@
 /** @typedef {{ filename: string, path: string, cid: string }} InlineAttachment */
 /** @typedef {{ email: string, status: string, campaign?: string | null, attemptId?: string, reason?: string, messageId?: string | null, error?: string, responseCode?: number, at: string }} SendLogEntry */
 /** @typedef {{ email: string, reason: string, added: string }} SuppressionEntry */
-/** @typedef {{ id: string, sent: number, skipped: number, failed: number, uncertain: number, last: string | null, lastError: string | null }} CampaignSummary */
+/** @typedef {{ id: string, untagged: boolean, sent: number, skipped: number, failed: number, uncertain: number, last: string | null, lastError: string | null }} CampaignSummary */
 /** @typedef {{ perHour: number, perDomainPerHour: number, perDay?: number }} RateLimits */
 /** @typedef {{ at: number | string, domain: string }} RateHistoryEntry */
 /** @typedef {{ at: number, domain: string }} RateSample */

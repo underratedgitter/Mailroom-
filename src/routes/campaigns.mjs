@@ -64,7 +64,7 @@ export const routes = [
 
       const entries = readLog(state.logPath);
       const suppressed = loadSuppressed(state.suppressionPath);
-      const lists = campaignDeliveryLists(entries, csvRecipients, campaignId, suppressed);
+      const lists = campaignDeliveryLists(entries, csvRecipients, url.searchParams.get('untagged') === '1' ? null : campaignId, suppressed);
 
       let csvText;
       if (kind === 'sent') {

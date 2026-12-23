@@ -372,7 +372,7 @@ if (summary.stopped) process.exitCode = 1;
 if (stopSignal && summary.remaining > 0) {
   console.error(`\n${describeInterruption(stopSignal, summary, {
     campaign: campaignId,
-    resume: `Run the same command again${campaignId ? `, keeping --campaign ${campaignId},` : ' with --campaign <name>'} to resume; addresses already sent are skipped.`,
+    resume: `Run the same command again${campaignId ? `, keeping --campaign ${campaignId},` : ', still without --campaign,'} to resume; addresses already sent are skipped.`,
   })}\n`);
   process.exitCode = SIGNAL_EXIT[stopSignal];
 }

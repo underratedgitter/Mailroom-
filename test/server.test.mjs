@@ -550,6 +550,24 @@ test('settings save, validate and clear the reply-to, unsubscribe URL and hourly
   assert.doesNotMatch(fileText(), /attacker\.example/);
 });
 
+test('exports keep sends without a campaign name apart from a campaign named "(untagged)"', async (t) => {
+  const server = await startServer();
+  t.after(() => server.stop());
+  const at = '2026-12-01T00:00:00Z';
+  writeFileSync(join(server.workDir, 'sent.jsonl'), [
+    { email: 'unnamed@example.test', status: 'sent', campaign: null, at },
+    { email: 'named@example.test', status: 'sent', campaign: '(untagged)', at },
+  ].map((entry) => JSON.stringify(entry) + '\n').join(''));
+
+  const path = '/api/campaigns/' + encodeURIComponent('(untagged)') + '/export?kind=sent';
+  const named = await get(server.base, path);
+  assert.match(named.data, /^named@/m);
+  assert.doesNotMatch(named.data, /unnamed@/);
+  const unnamed = await get(server.base, path + '&untagged=1');
+  assert.match(unnamed.data, /^unnamed@/m);
+  assert.doesNotMatch(unnamed.data, /^named@/m);
+});
+
 test('campaign reports and export generate formula-safe sent, failed, and unsent CSVs', async (t) => {
   const sink = await startSmtpSink({
     rcpt: (addr) => (addr.includes('director@example.com') ? '550 5.7.1 Delivery declined' : null),

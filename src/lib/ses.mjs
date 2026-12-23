@@ -68,7 +68,7 @@ const ACCOUNT_ERRORS = /^(UnrecognizedClientException|InvalidSignatureException|
 
 /**
  * An Error carrying the fields the send loop classifies on (see smtpErrFields
- * in core.mjs): 450/451 are retried, 5xx is final, EAUTH stops the campaign.
+ * in engine/smtp.mjs): 450/451 are retried, 5xx is final, EAUTH stops the campaign.
  * @param {number} status
  * @param {string} type  the AWS error name, if any
  * @param {string} message

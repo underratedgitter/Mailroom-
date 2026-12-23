@@ -620,12 +620,23 @@ What stays with you, because it cannot be done from inside the app:
   and the browser, or two CLIs, cannot send from the same log together. A lock
   left by a process that is gone is taken over automatically; if a pid is
   reused by something unrelated, delete the lock file named in the message.
-- 4 s between messages by default (and at most `MAX_PER_HOUR` per hour), one message in flight at a time over a
-  pooled SMTP connection, retries with backoff on transient errors.
+- About 4 s between messages by default, varied by up to a quarter, one message
+  in flight at a time over a pooled SMTP connection. After a first burst of a
+  tenth of `MAX_PER_HOUR` (at least 10), messages are spread to stay under that ceiling
+  (about 8 s apart at the default 500) instead of reaching it and stalling.
+- Retries with backoff on transient errors. After a `421` reply, the server
+  asking for less traffic, the retries wait 1 and then 5 minutes.
 - Quota, `5.4.5` and authentication errors reported for the account (sign-in,
   sender or message stage) stop the run so the mailbox is not locked; a refusal
   of one recipient (an over-quota or disabled mailbox, an unknown user) only
   fails that recipient. 10 connection failures in a row stop the run too.
+- Policy blocks (`5.7.x`: sender reputation, SPF, DKIM or DMARC, content) stop
+  the run when your mail server reports them for the sender or the message, or
+  when three recipient domains refuse on policy and none accepts in between. Fix
+  the cause, then resume the campaign.
+- A full mailbox (`4.2.2`) is retried after the rest of the list, 30 minutes and
+  then 2 hours later. The campaign stays open while it waits; stop it to give up
+  on those addresses, which a resume tries again.
 - **Unconfirmed sends.** The SMTP socket timeout is 120 s. If the connection
   drops or times out after the message body was sent and before the server
   replied, the server may have accepted it, so Mailroom does not retry it: the
@@ -714,7 +725,8 @@ src/gui.mjs             HTTP/HTTPS server, auth, /api/health, /api/ready, /unsub
 src/send.mjs            command-line front end
 src/lib/auth.mjs        scrypt password hashing/verification, session cookies, bounded login limiter
 src/lib/config.mjs      settings file (read/write, 0600)
-src/lib/core.mjs        CSV, render, text part, cid: images, SMTP, suppression, rate ceilings, send loop
+src/lib/core.mjs        public surface of the sending engine (re-exports src/lib/engine/)
+src/lib/engine/         CSV, render, text part, cid: images, SMTP, send log, lock, suppression, rate ceilings, send loop
 src/lib/dns.mjs         MX, SPF, DMARC and DKIM pre-flight checks via node:dns/promises
 src/lib/errors.mjs      typed HTTP error helpers and safe error formatting
 src/lib/mailer.mjs      SMTP rules (TLS, From, app-password cleanup), unsubscribe/Message-ID headers & token rotation

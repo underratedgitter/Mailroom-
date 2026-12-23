@@ -323,6 +323,17 @@ try {
         else console.log(`${n} FAILED ${event.email} — ${event.error}`);
       } else if (event.type === 'throttle') {
         const minutes = Math.ceil(event.waitMs / 60000);
+        /** @type {Record<string, string>} */
+        const waits = {
+          'mailbox-full': `to retry ${event.email}: mailbox full`,
+          pace: 'before the next message to stay under the hourly ceiling',
+          server: `to retry ${event.email}: the mail server asked us to slow down`,
+        };
+        const wait = waits[event.scope || ''];
+        if (wait) {
+          console.log(`        waiting ~${minutes} min ${wait} (Ctrl+C to stop; re-run to resume)`);
+          return;
+        }
         const scopeLabel = event.scope === 'hour' ? 'hourly send ceiling' : event.scope === 'day' ? 'daily send ceiling' : `${event.scope} ceiling`;
         console.log(`        waiting ~${minutes} min: ${scopeLabel} reached (Ctrl+C to stop; re-run to resume)`);
       } else if (event.type === 'fatal') {

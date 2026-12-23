@@ -12,6 +12,7 @@
 - Missed scheduled campaigns stay on the Schedule page until you send, reschedule or discard them, and sending one clears its earlier error.
 - Campaign reports show unconfirmed deliveries, and sends without a campaign name are kept apart from a campaign named `(untagged)`. Exporting unnamed sends through the API now needs `untagged=1`.
 - Choosing a step while the page is still loading no longer jumps back to the first unfinished step.
+- The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
 
 ## 2.2.0 (2026-12-18)
 

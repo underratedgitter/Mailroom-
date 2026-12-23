@@ -396,6 +396,9 @@ function renderPage(res, code, { title, heading, message, form = '' }) {
   res.statusCode = code;
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
+  // Under no-referrer a browser posts this page's own form with "Origin: null",
+  // which crossSiteReason refuses. Other sites still get no referrer.
+  res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Content-Length', Buffer.byteLength(body));
   res.end(body);
 }

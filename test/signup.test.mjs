@@ -164,6 +164,15 @@ test('double opt-in: the form mails a link, and only confirming adds the address
   assert.deepEqual(roster.recipients.map((r) => r.email), ['reader@example.com']);
 });
 
+test('the public pages let the browser name their own origin when they post back', async (t) => {
+  const s = await signupServer(t);
+  // Under no-referrer browsers send "Origin: null", which the server refuses.
+  const page = await get(s.server.base, `/subscribe/confirm?token=${encodeURIComponent(signConfirmToken('reader@example.com', SECRET))}`, { host: HOST });
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
+  const unsubscribe = await get(s.server.base, `/unsubscribe?token=${encodeURIComponent(signUnsubscribeToken('reader@example.com', SECRET))}`, { host: HOST });
+  assert.equal(unsubscribe.headers.get('referrer-policy'), 'same-origin');
+});
+
 test('the response does not reveal whether an address is new, subscribed or suppressed', async (t) => {
   const s = await signupServer(t);
   writeFileSync(s.listPath, 'email,name\nmember@example.com,Member\n');

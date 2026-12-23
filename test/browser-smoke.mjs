@@ -7,6 +7,27 @@ import { firefox, webkit } from 'playwright';
 import { startServer } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
 
+test('a step chosen while the page is still loading stays open', { timeout: 30_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'mailroom-step-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const server = await startServer({ dir, env: { MAILROOM_STATE_DIR: dir } });
+  t.after(() => server.stop());
+  const browser = await firefox.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  /** @type {() => void} */
+  let release = () => {};
+  const held = new Promise((done) => { release = () => done(undefined); });
+  await page.route('**/api/health', async (route) => { await held; await route.continue(); });
+  await page.goto(server.base);
+  await page.getByRole('navigation', { name: 'Send steps' }).getByRole('button', { name: /^Message/ }).click();
+  await page.locator('#subject').waitFor();
+  release();
+  await page.locator('body:not(.is-loading)').waitFor();
+  assert.equal(await page.locator('#subject').isVisible(), true);
+});
+
 test('uploading an image preserves unsaved template edits', { timeout: 30_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'mailroom-image-editor-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

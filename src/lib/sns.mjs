@@ -55,10 +55,14 @@ const SIGNED_FIELDS = {
 const DIGESTS = { 1: 'sha1', 2: 'sha256' };
 
 /** @typedef {{ type: string, topicArn: string, message: string, subscribeUrl: URL | null, id: string }} SnsMessage */
-/** @typedef {{ ok: true, message: SnsMessage } | { ok: false, status: number, error: string }} SnsResult */
+/** @typedef {{ ok: false, status: number, error: string, clock?: boolean }} SnsRefusal `clock`: this computer's clock may be wrong */
+/** @typedef {{ ok: true, message: SnsMessage } | SnsRefusal} SnsResult */
 
-/** @param {number} status @param {string} error @returns {{ ok: false, status: number, error: string }} */
+/** @param {number} status @param {string} error @returns {SnsRefusal} */
 const refuse = (status, error) => ({ ok: false, status, error });
+
+/** For what a wrong clock here can cause: SNS retries a 503. @param {string} error @returns {SnsRefusal} */
+const refuseForNow = (error) => ({ ok: false, status: 503, error: `${error} (check this computer's clock)`, clock: true });
 
 /** @param {unknown} value */
 export function isSnsMessage(value) {
@@ -92,9 +96,11 @@ export function snsTopicsProblem(env) {
   const raw = String(env.MAILROOM_SNS_TOPIC_ARNS ?? '');
   if (!raw.trim()) return null;
   const topics = allowedTopics(env);
-  const bad = topics.length ? topics.find((arn) => !topicHome(arn)) : raw;
-  return bad === undefined ? null
-    : `MAILROOM_SNS_TOPIC_ARNS must list topic ARNs such as arn:aws:sns:eu-west-1:123456789012:bounces, got "${bad}"`;
+  const bad = topics.findIndex((arn) => !topicHome(arn));
+  if (topics.length && bad === -1) return null;
+  // Never the value itself: it could be a secret pasted into the wrong setting.
+  return 'MAILROOM_SNS_TOPIC_ARNS must list topic ARNs such as arn:aws:sns:eu-west-1:123456789012:bounces; '
+    + (topics.length ? `entry ${bad + 1} is not one` : 'it has no entries');
 }
 
 /**
@@ -181,6 +187,7 @@ async function signingCertificate(href) {
 }
 
 /**
+ * What no retry can fix; the dates are checked apart.
  * SNS serves the certificate without its intermediates, so its chain cannot be
  * checked here. That it came from Amazon rests on the https connection to the SNS host.
  * @param {X509Certificate} certificate
@@ -193,9 +200,6 @@ function certificateProblem(certificate, names) {
     return 'does not hold an RSA key of at least 2048 bits';
   }
   if (!names.some((name) => certificate.checkHost(name, { wildcards: false }))) return 'was not issued to Amazon SNS';
-  const now = Date.now();
-  if (now < Date.parse(certificate.validFrom)) return "is not valid yet (check this computer's clock)";
-  if (now > Date.parse(certificate.validTo)) return "has expired (check this computer's clock)";
   return null;
 }
 
@@ -236,7 +240,7 @@ export async function verifySnsMessage(raw) {
   // Other paths and queries on an SNS host can return text its callers chose.
   const certUrl = snsUrl(envelope.SigningCertURL);
   if (certUrl?.hostname !== home.host || certUrl.href !== envelope.SigningCertURL
-    || certUrl.search || !/^\/SimpleNotificationService-[A-Za-z0-9]{1,128}\.pem$/.test(certUrl.pathname)) {
+    || certUrl.href.includes('?') || !/^\/SimpleNotificationService-[A-Za-z0-9]{1,128}\.pem$/.test(certUrl.pathname)) {
     return refuse(400, "SigningCertURL must be a certificate at the topic's own https Amazon SNS address");
   }
   const digest = typeof envelope.SignatureVersion === 'string' && Object.hasOwn(DIGESTS, envelope.SignatureVersion)
@@ -253,7 +257,7 @@ export async function verifySnsMessage(raw) {
   if (Number.isNaN(sentAt)) return refuse(400, 'SNS message has no valid Timestamp');
   const age = Date.now() - sentAt;
   if (age > MAX_AGE_MS) return refuse(403, 'SNS message is more than 24 hours old');
-  if (age < -MAX_CLOCK_SKEW_MS) return refuse(403, "SNS message is dated in the future (check this computer's clock)");
+  if (age < -MAX_CLOCK_SKEW_MS) return refuseForNow('SNS message is dated in the future');
 
   let certificate;
   try {
@@ -263,10 +267,11 @@ export async function verifySnsMessage(raw) {
     return refuse(503, `Amazon SNS signing certificate could not be fetched: ${errCode(cause) || errMsg(cause)}`);
   }
   const problem = certificateProblem(certificate, home.certNames);
-  if (problem) {
-    certificates.delete(certUrl.href);
-    return refuse(403, `Amazon SNS signing certificate ${problem}`);
-  }
+  const tooEarly = Date.now() < Date.parse(certificate.validFrom);
+  const tooLate = Date.now() > Date.parse(certificate.validTo);
+  if (problem || tooEarly || tooLate) certificates.delete(certUrl.href);
+  if (problem) return refuse(403, `Amazon SNS signing certificate ${problem}`);
+  if (tooEarly || tooLate) return refuseForNow(`Amazon SNS signing certificate ${tooEarly ? 'is not valid yet' : 'has expired'}`);
 
   const text = SIGNED_FIELDS[type].filter((name) => name in signed).map((name) => `${name}\n${signed[name]}\n`).join('');
   if (!verify(digest, Buffer.from(text, 'utf8'), certificate.publicKey, Buffer.from(envelope.Signature, 'base64'))) {

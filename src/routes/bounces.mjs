@@ -129,6 +129,34 @@ function noticeOnce(key, text) {
   console.warn(`[sns] ${text}`);
 }
 
+// One warning until a message passes again, not one per message.
+let clockWarned = false;
+
+/** @type {Map<string, Promise<boolean>>} */
+const confirming = new Map();
+
+/**
+ * Identical messages that arrive together share one request and its result.
+ * @param {import('../lib/sns.mjs').SnsMessage} sns @param {URL} url
+ */
+function confirmOnce(sns, url) {
+  let pending = confirming.get(sns.id);
+  if (!pending) {
+    pending = confirmSnsSubscription(url).then((ok) => {
+      confirming.delete(sns.id);
+      if (ok) {
+        markHandled(sns);
+        console.log(`[sns] subscription to ${sns.topicArn} confirmed`);
+      } else {
+        console.warn(`[sns] Amazon did not confirm the subscription to ${sns.topicArn}`);
+      }
+      return ok;
+    });
+    confirming.set(sns.id, pending);
+  }
+  return pending;
+}
+
 /** @param {unknown} raw @returns {WebhookSignal} */
 function extractSignal(raw) {
   const ev = record(raw);
@@ -214,22 +242,20 @@ export const routes = [
       if (isSnsMessage(parsed)) {
         const result = await verifySnsMessage(parsed);
         if (!result.ok) {
-          console.warn(`[sns] message refused (${result.status}): ${result.error}`);
+          if (!result.clock || !clockWarned) console.warn(`[sns] message refused (${result.status}): ${result.error}`);
+          if (result.clock) clockWarned = true;
           return fail(result.status, result.error);
         }
+        clockWarned = false;
         sns = result.message;
         if (!allowedTopics().length) {
           noticeOnce(sns.topicArn, `accepting ${sns.topicArn}: any Amazon SNS topic is accepted until MAILROOM_SNS_TOPIC_ARNS lists the allowed ones`);
         }
         if (alreadyHandled(sns)) return json(200, { ok: true, duplicate: true });
         if (sns.type === 'SubscriptionConfirmation' && sns.subscribeUrl) {
-          if (!await confirmSnsSubscription(sns.subscribeUrl)) {
-            console.warn(`[sns] Amazon did not confirm the subscription to ${sns.topicArn}`);
-            return fail(502, 'Amazon SNS did not confirm the subscription');
-          }
-          markHandled(sns);
-          console.log(`[sns] subscription to ${sns.topicArn} confirmed`);
-          return json(200, { ok: true, subscribed: true });
+          return await confirmOnce(sns, sns.subscribeUrl)
+            ? json(200, { ok: true, subscribed: true })
+            : fail(502, 'Amazon SNS did not confirm the subscription');
         }
         if (sns.type === 'UnsubscribeConfirmation') {
           console.warn(`[sns] this server was unsubscribed from ${sns.topicArn}: its bounces and complaints no longer arrive`);

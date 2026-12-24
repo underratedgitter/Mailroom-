@@ -3,6 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { configProblems } from '../src/lib/config.mjs';
 import { expectStartupFailure, get, post, startServer } from './helpers/server.mjs';
 import { CERT_URL, HOST, TOPIC, makeCertificate, snsMessage, startFakeSns } from './helpers/sns.mjs';
@@ -125,6 +128,7 @@ test('hostile certificate and confirmation addresses are refused without any req
     `https://sns.eu-west-1.amazonaws.com.cn${file}`,
     `https://${HOST}/?Action=GetEndpointAttributes&x=.pem`,
     `https://${HOST}${file}?x=1`,
+    `https://${HOST}${file}?`,
     `https://${HOST}${file}#x`,
     `https://${HOST}/other/..${file}`,
     ` https://${HOST}${file}`,
@@ -222,8 +226,8 @@ test('the certificate itself must be current, issued to SNS and strong enough', 
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const stranger = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const cases = {
-    expired: [{ to: Date.now() - HOUR }, /has expired/],
-    future: [{ from: Date.now() + HOUR }, /not valid yet/],
+    expired: [{ to: Date.now() - HOUR }, /has expired/, undefined, 503],
+    future: [{ from: Date.now() + HOUR }, /not valid yet/, undefined, 503],
     othername: [{ name: 'evil.example' }, /not issued to Amazon SNS/],
     wildcard: [{ name: '*.amazonaws.com' }, /not issued to Amazon SNS/],
     weak: [{ keys: weak }, /2048 bits/, weak],
@@ -232,9 +236,9 @@ test('the certificate itself must be current, issued to SNS and strong enough', 
   };
   const paths = Object.fromEntries(Object.entries(cases).map(([name, [options]]) => [`/SimpleNotificationService-${name}.pem`, makeCertificate(options)]));
   const { send, suppressed } = await setup(t, { paths });
-  for (const [name, [, reason, keys]] of Object.entries(cases)) {
+  for (const [name, [, reason, keys, status = 403]] of Object.entries(cases)) {
     const res = await send(snsMessage({ Message: bounce(`${name}@example.com`), SigningCertURL: certAt(name) }, { keys }));
-    assert.equal(res.status, 403, name);
+    assert.equal(res.status, status, name);
     assert.match(res.data.error, reason, name);
   }
   assert.deepEqual(await suppressed(), []);
@@ -296,15 +300,55 @@ test('a malformed topic list stops the start', async () => {
   for (const value of [',', 'bounces', `${TOPIC},bounces`, 'arn:aws:sqs:eu-west-1:123456789012:q', 'arn:aws:sns:cn-north-1:123456789012:b', `${TOPIC}:subscription-id`]) {
     assert.equal(problems(value).length, 1, value);
   }
-  const { code, output } = await expectStartupFailure({ env: { MAILROOM_SNS_TOPIC_ARNS: 'bounces' } });
+  // A secret pasted into the wrong setting must not end up in the log.
+  const { code, output } = await expectStartupFailure({ env: { MAILROOM_SNS_TOPIC_ARNS: `${TOPIC}, pasted-secret` } });
   assert.notEqual(code, 0);
-  assert.match(output, /MAILROOM_SNS_TOPIC_ARNS must list topic ARNs/);
+  assert.match(output, /MAILROOM_SNS_TOPIC_ARNS must list topic ARNs.*entry 2 /);
+  assert.doesNotMatch(output, /pasted-secret|123456789012:bounces, /);
+});
+
+test('a wrong clock makes Amazon retry, with one warning, and the same message works once it is right', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-clock-'));
+  const clockFile = join(dir, 'skew');
+  const setClock = (ms) => writeFileSync(clockFile, String(ms));
+  setClock(0);
+  const paths = {
+    '/SimpleNotificationService-expired.pem': makeCertificate({ to: Date.now() + HOUR }),
+    '/SimpleNotificationService-notyet.pem': makeCertificate({ from: Date.now() - HOUR }),
+  };
+  const { server, send, suppressed } = await setup(t, { paths, env: { TEST_CLOCK_FILE: clockFile } });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const warnings = () => server.output().split("check this computer's clock").length - 1;
+
+  const early = snsMessage({ Message: bounce('early@example.com') });
+  const expired = snsMessage({ Message: bounce('expired@example.com'), SigningCertURL: certAt('expired') });
+  // Dated behind the wrong clock, so that only the certificate is out of range.
+  const notYet = snsMessage({ Message: bounce('notyet@example.com'), SigningCertURL: certAt('notyet'), Timestamp: ago(3 * HOUR) });
+  for (const [skew, reason, message] of [
+    [-16 * 60 * 1000, /dated in the future/, early],
+    [-16 * 60 * 1000, /dated in the future/, snsMessage({ Type: 'SubscriptionConfirmation' })],
+    [2 * HOUR, /has expired/, expired],
+    [-2 * HOUR, /not valid yet/, notYet],
+  ]) {
+    setClock(skew);
+    const res = await send(message);
+    assert.equal(res.status, 503, JSON.stringify(res.data));
+    assert.match(res.data.error, reason);
+  }
+  assert.deepEqual(await suppressed(), []);
+  assert.equal(warnings(), 1, server.output());
+
+  setClock(0);
+  for (const message of [early, expired, notYet]) assert.equal((await send(message)).data.added?.length, 1);
+  setClock(-HOUR);
+  assert.equal((await send(snsMessage())).status, 503);
+  assert.equal(warnings(), 2, 'a clock that goes wrong again is reported again');
 });
 
 test('old, future and repeated messages change nothing, while late retries still count', async (t) => {
   const { server, send, suppressed } = await setup(t);
-  for (const Timestamp of [ago(25 * HOUR), ago(-HOUR)]) {
-    assert.equal((await send(snsMessage({ Timestamp, Message: bounce('stale@example.com') }))).status, 403, Timestamp);
+  for (const [Timestamp, status] of [[ago(25 * HOUR), 403], [ago(-HOUR), 503]]) {
+    assert.equal((await send(snsMessage({ Timestamp, Message: bounce('stale@example.com') }))).status, status, Timestamp);
   }
   assert.equal((await send(snsMessage({ Timestamp: 'yesterday' }))).status, 400);
   assert.deepEqual(await suppressed(), []);
@@ -326,6 +370,26 @@ test('a failed confirmation is tried again when Amazon repeats the message', asy
   const asked = fake.asked.length;
   assert.deepEqual((await send(message)).data, { ok: true, duplicate: true });
   assert.equal(fake.asked.length, asked);
+});
+
+test('identical confirmations that arrive together make one request and share its result', async (t) => {
+  const waiting = [];
+  const { fake, server, send } = await setup(t, { paths: { '/': (_req, res) => waiting.push(res) } });
+  const message = snsMessage({ Type: 'SubscriptionConfirmation' });
+  const confirmations = () => fake.asked.filter((url) => url === message.SubscribeURL).length;
+  const together = async (status) => {
+    const answers = Promise.all([send(message), send(message), send(message)]);
+    while (!waiting.length) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 300)); // time for the others to ask as well
+    for (const res of waiting.splice(0)) { res.writeHead(status); res.end(); }
+    return (await answers).map((res) => [res.status, res.data.subscribed]);
+  };
+  assert.deepEqual(await together(500), Array(3).fill([502, undefined]));
+  assert.equal(confirmations(), 1);
+  assert.deepEqual(await together(200), Array(3).fill([200, true]), 'a failure can be tried again');
+  assert.equal(confirmations(), 2);
+  assert.deepEqual((await send(message)).data, { ok: true, duplicate: true });
+  assert.equal(server.output().split('confirmed').length, 2, 'logged once');
 });
 
 test('the shared secret still applies, batches cannot carry SNS messages, and logs stay clean', async (t) => {

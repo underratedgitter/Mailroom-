@@ -1,9 +1,9 @@
 import { accessSync, constants, readFileSync, appendFileSync, mkdirSync, existsSync, lstatSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { realPath, sameFile, signupPathProblem } from '../config.mjs';
+import { realFile, realPath, sameFile, signupPathProblem } from '../config.mjs';
 import { errMsg, errCode } from '../errors.mjs';
 import { signupListPath } from './paths.mjs';
-import { emailRe } from './recipients.mjs';
+import { damagedRe, emailRe } from './recipients.mjs';
 import { replaceFile } from './replace-file.mjs';
 
 /** @typedef {import('../core.mjs').SuppressionEntry} SuppressionEntry */
@@ -24,51 +24,105 @@ const suppressionCache = new Map();
  */
 const unquoteField = (value) => String(value ?? '').trim().replace(/^"|"$/g, '').trim();
 
+/** @typedef {{ line: number, text: string, fields: string[], ended: boolean }} ListRecord `ended` is false where a lone carriage return follows */
+
+/** A field in quotes, or plain text up to the next separator. A quote that does not enclose the whole field is plain text. */
+const FIELD = /[^\S\t\r\n]*"([^"]*(?:""[^"]*)*)"[^\S\t\r\n]*(?![^,;\t\r\n])|([^,;\t\r\n]*)/y;
+/** Some programs double the carriage return of a Windows line ending. */
+const LINE_END = /\r*(?:\n|$)/y;
+
 /**
- * @param {string} line
- * @returns {SuppressionEntry | null}
+ * The list as CSV records. `csvTable` cannot be used: it expects one separator
+ * for the whole file, but Mailroom adds rows with commas to any list.
+ * @param {string} text
+ * @returns {ListRecord[]}
  */
-function parseSuppressionLine(line) {
-  const parts = String(line).split(/[,;\t]/);
-  const email = unquoteField(parts[0]).toLowerCase();
-  if (!emailRe.test(email)) return null;
-  return {
-    email,
-    reason: unquoteField(parts[1]),
-    added: unquoteField(parts[2]),
-  };
+function listRecords(text) {
+  /** @type {ListRecord[]} */
+  const records = [];
+  let line = 1;
+  for (let at = 0; at < text.length;) {
+    const start = at;
+    /** @type {string[]} */
+    const fields = [];
+    do {
+      if (fields.length) at++; // the separator
+      FIELD.lastIndex = at;
+      const [all, quoted, plain] = /** @type {RegExpExecArray} */ (FIELD.exec(text));
+      fields.push(quoted === undefined ? unquoteField(plain) : quoted.replaceAll('""', '"').trim());
+      at += all.length;
+    } while (at < text.length && ',;\t'.includes(text[at]));
+    LINE_END.lastIndex = at;
+    const end = LINE_END.exec(text);
+    at += end ? end[0].length : 1;
+    const record = { line, text: text.slice(start, at), fields, ended: Boolean(end) };
+    records.push(record);
+    line += record.text.split('\n').length - 1;
+  }
+  return records;
 }
 
-/** Some programs double the carriage return of a Windows line ending. */
-const LINE_END = /\r*\n/;
-/** NUL, other control characters and the mark a failed conversion leaves behind. */
-const DAMAGED = /[\p{Cc}\ufffd]/u;
+/** The names an email column goes by when nobody is listed below it. */
+const EMAIL_HEADER = /^(?:adresse )?(?:(?:e-?)?mails?(?:[ _-]?(?:address(?:es)?|adressen?|adres|id))?|address(?:es)?|adressen?|adres)$/i;
+/** The date Mailroom puts in every row it adds. */
+const ADDED_AT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 /**
- * Why text cannot be used as the list, or null. Skipping what cannot be read
- * would mail people who opted out, so every line with something on it has to be
- * a comment, the header, or a row that starts with an address.
- * @param {string} text
+ * Why the records cannot be used as the list, or null. Skipping what cannot be
+ * read would mail people who opted out, so every record with something in it
+ * has to be a comment, the header, or a row that starts with an address.
+ * @param {ListRecord[]} records
  * @returns {string | null}
  */
-function contentProblem(text) {
-  if (text.includes('\0')) return 'it is not UTF-8 text';
-  if (/\r(?!\r*\n)/.test(text)) return 'it has a carriage return inside a line. Save it again as CSV with ordinary line endings';
+function contentProblem(records) {
   let listed = false;
   /** @type {string[] | null} */
   let header = null;
-  for (const [index, line] of text.split(LINE_END).entries()) {
-    const fields = line.split(/[,;\t]/).map(unquoteField);
-    if (!fields.some(Boolean) || fields[0].startsWith('#')) continue;
-    if (emailRe.test(fields[0]) && !DAMAGED.test(fields[0])) {
+  for (const { line, text, fields, ended } of records) {
+    if (!ended) return `line ${line} has a carriage return in the middle. Save the list again as CSV with ordinary line endings`;
+    // A quote left open by mistake swallows the rows up to the next one.
+    if (text.trimEnd().split('\n').slice(1).some((inner) => emailRe.test(unquoteField(inner.split(/[,;\t]/)[0])))) {
+      return `line ${line} has a quoted field with an address at the start of a line, which may be another person`;
+    }
+    if (emailRe.test(fields[0]) && !damagedRe.test(fields[0])) {
       listed = true;
-      // An address may be the reason, but only under a header that says there is one.
-      if (fields.slice(header?.length ?? 1).some((field) => emailRe.test(field))) return `line ${index + 1} has more than one address`;
-    } else if (!listed && !header && fields[0] && !/[@<>{}[\]]/.test(line)) header = fields;
-    else return `line ${index + 1} does not start with an address`;
+      // An address may be the reason, but only in a row Mailroom wrote or under a header that says there is one.
+      if (!fields.some((field) => ADDED_AT.test(field)) && fields.slice(header?.length ?? 1).some((field) => emailRe.test(field))) {
+        return `line ${line} has more than one address`;
+      }
+    } else if (!fields.some(Boolean) || fields[0].startsWith('#')) continue;
+    else if (!listed && !header && fields[0] && !/[@<>{}[\]]/.test(text)) header = fields;
+    else return `line ${line} does not start with an address`;
   }
   // With nobody below it, the first line has to say that it is this kind of list.
-  return header && !listed && !/mail|addr|adres/i.test(header[0]) ? 'it holds no address and has no email header' : null;
+  return header && !listed && !EMAIL_HEADER.test(header[0]) ? 'it holds no address, and its first line is not the name of an email column' : null;
+}
+
+/**
+ * Recipient lists this process has mailed, by name and by file, so that a
+ * renamed list is still known. Holds no addresses.
+ * @type {Map<string, string>}
+ */
+const mailedLists = new Map();
+
+/**
+ * Tells a file apart from others whatever it is called; a reused inode number
+ * has another birth time. Empty where the file system keeps no birth time.
+ * @param {string} path
+ */
+function fileId(path) {
+  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats?.birthtimeNs ? `${stats.dev}:${stats.ino}:${stats.birthtimeNs}` : '';
+}
+
+/**
+ * @param {string} path
+ * @param {string[]} recipientLists lists in use besides the ones already mailed
+ * @returns {string | false} why the path cannot be the do-not-email list
+ */
+function recipientListProblem(path, recipientLists) {
+  const list = recipientLists.find((other) => sameFile(other, path)) ?? mailedLists.get(realFile(path)) ?? mailedLists.get(fileId(path));
+  return list !== undefined && `it is the same file as the recipient list ${list}`;
 }
 
 /**
@@ -84,9 +138,7 @@ function readSuppressionSnapshot(path, { allowMissingParent = false, recipientLi
   let shared;
   try {
     const signupPath = signupListPath();
-    shared = signupPath && signupPathProblem(signupPath, path);
-    const mailed = recipientLists.find((list) => sameFile(list, path));
-    if (mailed) shared ||= `it is the same file as the recipient list ${mailed}`;
+    shared = (signupPath && signupPathProblem(signupPath, path)) || recipientListProblem(path, recipientLists);
   } catch (err) {
     throw suppressionReadError(path, err);
   }
@@ -123,19 +175,16 @@ function readSuppressionSnapshot(path, { allowMissingParent = false, recipientLi
   } catch (err) {
     throw suppressionReadError(path, errCode(err) === 'ERR_ENCODING_INVALID_ENCODED_DATA' ? new Error('it is not UTF-8 text') : err);
   }
-  const problem = contentProblem(raw);
+  const records = listRecords(raw);
+  const problem = contentProblem(records);
   if (problem) throw suppressionReadError(path, new Error(problem));
   /** @type {Map<string, SuppressionEntry>} */
   const byEmail = new Map();
-  for (const line of raw.split(LINE_END)) {
-    const entry = parseSuppressionLine(line);
-    if (!entry) continue;
-    const prev = byEmail.get(entry.email);
-    byEmail.set(entry.email, {
-      email: entry.email,
-      reason: entry.reason || prev?.reason || '',
-      added: entry.added || prev?.added || '',
-    });
+  for (const { fields: [address, reason, added] } of records) {
+    if (!emailRe.test(address)) continue;
+    const email = address.toLowerCase();
+    const prev = byEmail.get(email);
+    byEmail.set(email, { email, reason: reason || prev?.reason || '', added: added || prev?.added || '' });
   }
   const entries = [...byEmail.values()].sort((a, b) => a.email.localeCompare(b.email));
   const snapshot = { stamp, set: new Set(entries.map((e) => e.email)), entries };
@@ -197,9 +246,7 @@ export const isSuppressed = (path, email, recipientLists) => loadSuppressed(path
  */
 function assertOwnFile(path, recipientLists) {
   const signupPath = signupListPath();
-  const mailed = recipientLists.find((list) => sameFile(list, path));
-  const problem = (signupPath && signupPathProblem(signupPath, path))
-    || (mailed && `it is the same file as the recipient list ${mailed}`);
+  const problem = (signupPath && signupPathProblem(signupPath, path)) || recipientListProblem(path, recipientLists);
   if (problem) throw notChanged(problem);
 }
 
@@ -225,7 +272,7 @@ export function addSuppressed(path, emails, reason = 'manual', { createParent = 
   const invalid = [];
   for (const raw of emails) {
     const email = String(raw).trim().toLowerCase();
-    if (!emailRe.test(email) || DAMAGED.test(email)) invalid.push(String(raw).trim());
+    if (!emailRe.test(email) || damagedRe.test(email)) invalid.push(String(raw).trim());
     else if (known.has(email)) already.push(email);
     else if (!added.includes(email)) added.push(email);
   }
@@ -233,8 +280,7 @@ export function addSuppressed(path, emails, reason = 'manual', { createParent = 
 
   if (createParent) mkdirSync(dirname(path), { recursive: true });
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  // An address or a control character here could make the list unreadable.
-  const label = String(reason || 'manual').replace(/[\p{Cc},;"@]+/gu, ' ').trim().slice(0, 80) || 'manual';
+  const label = String(reason || 'manual').replace(/[\p{Cc},;"]+/gu, ' ').trim().slice(0, 80) || 'manual';
   const at = new Date().toISOString();
   const rows = added.map((email) => `${email},${label},${at}\n`).join('');
   const lead = !existing ? 'email,reason,added\n' : existing.endsWith('\n') ? '' : '\n';
@@ -267,38 +313,13 @@ export function removeSuppressed(path, emails, { recipientLists = [] } = {}) {
   const { set: known } = readSuppressionSnapshot(path, { allowMissingParent: true });
   if (!targets.some((email) => known.has(email))) return { removed: [], notFound: targets, invalid };
 
-  const wanted = new Set(targets);
-  /** @type {Set<string>} */
-  const removedSet = new Set();
-  const rawText = readFileSync(path, 'utf8').replace(/\r*\n$/, '');
-  /** @type {string[]} */
-  const kept = [];
-  for (const line of rawText.split(LINE_END)) {
-    const entry = parseSuppressionLine(line);
-    if (entry && wanted.has(entry.email)) {
-      removedSet.add(entry.email);
-      continue;
-    }
-    kept.push(line);
-  }
-
-  const removed = targets.filter((email) => removedSet.has(email));
-  const notFound = targets.filter((email) => !removedSet.has(email));
-
-  const next = kept.length ? kept.join('\n') + '\n' : '';
-  replaceFile(path, next);
+  const kept = listRecords(readFileSync(path, 'utf8')).filter(({ fields }) => !targets.includes(fields[0].toLowerCase()));
+  // An unusual header with nobody left below it would make the list unreadable.
+  const left = contentProblem(kept) ? kept.filter(({ fields }) => fields[0].startsWith('#')) : kept;
+  replaceFile(path, left.map(({ text }) => text).join(''));
   // As after adding: read again next time, but a list that vanishes now is no new install.
   suppressionCache.set(path, { stamp: '', set: new Set(), entries: [] });
-  return { removed, notFound, invalid };
-}
-
-/**
- * Tells a file apart from others whatever it is called; a reused inode number has another birth time.
- * @param {string} path
- */
-function fileId(path) {
-  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
-  return stats ? `${stats.dev}:${stats.ino}:${stats.birthtimeNs}` : null;
+  return { removed: targets.filter((email) => known.has(email)), notFound: targets.filter((email) => !known.has(email)), invalid };
 }
 
 /**
@@ -311,28 +332,21 @@ function fileId(path) {
  */
 export function suppressionForRun(path, recipientLists = []) {
   const file = realPath(path);
-  const lists = [...new Set([...recipientLists, ...recipientLists.map(realPath)])];
-  const mailed = new Map(recipientLists.map((list) => [fileId(list), list]));
-  /** @param {string} at */
-  const renamedList = (at) => {
-    const id = fileId(at);
-    const list = id && mailed.get(id);
-    return list ? `it is the same file as the recipient list ${list}` : null;
-  };
+  const mailing = recipientLists.flatMap((list) => [realFile(list), fileId(list)].filter(Boolean).map((key) => /** @type {const} */ ([key, list])));
   return {
     /** @param {string} email */
     has(email) {
-      const suppressed = isSuppressed(path, email, lists);
-      const problem = realPath(path) === file ? renamedList(path) : `it no longer leads to ${file}, the file this run started with`;
-      if (problem) throw suppressionReadError(path, new Error(problem));
+      const suppressed = isSuppressed(path, email, recipientLists);
+      if (realPath(path) !== file) throw suppressionReadError(path, new Error(`it no longer leads to ${file}, the file this run started with`));
+      // Only now: a run that is refused because it would mail the do-not-email list must not block that list.
+      for (const [key, list] of mailing) mailedLists.set(key, list);
       return suppressed;
     },
     /** @param {string} email @param {string} reason */
     add(email, reason) {
       const moved = realPath(path) !== file;
-      const problem = realPath(file) !== file || (moved && !existsSync(file)) ? `${file} was moved or replaced while the campaign was running` : renamedList(file);
-      if (problem) throw notChanged(problem);
-      addSuppressed(moved ? file : path, [email], reason, { createParent: false, recipientLists: lists });
+      if (realPath(file) !== file || (moved && !existsSync(file))) throw notChanged(`${file} was moved or replaced while the campaign was running`);
+      addSuppressed(moved ? file : path, [email], reason, { createParent: false, recipientLists });
     },
   };
 }

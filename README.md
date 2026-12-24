@@ -536,10 +536,13 @@ sends alike:
   file works, but nothing is sent, and a running campaign stops before its next
   message, if the file is not readable UTF-8 text, is also the signup list or a
   list being mailed, or leads to another file than at the start of the run.
-  Every line must be a `#` comment, the header, or a row that starts with one
-  address; any other line stops sending too, because it may be somebody who
-  opted out. Fix the file, then run the campaign again under the same name to
-  resume it.
+  Every CSV row must be a `#` comment, the header, or start with one address;
+  any other row stops sending too, because it may be somebody who opted out.
+  Extra columns and quoted notes that span lines are fine, unless a line inside
+  the quotes starts with an address. A list with nobody on it needs a header
+  such as `email`. The error names the line: fix the file, then run the campaign
+  again under the same name to resume it. A list the server has mailed cannot
+  become the suppression list until Mailroom restarts.
 - **Hard bounces at send time.** When the recipient's server refuses the
   address while Mailroom is still connected (a permanent `5.1.x` reply such as
   `550 5.1.1 user unknown`, or `5.2.1` mailbox disabled), the address is added

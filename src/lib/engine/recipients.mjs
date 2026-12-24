@@ -101,6 +101,8 @@ function pick(rec, keys) {
 // Characters that make a mailer split or rewrite the address (list separators,
 // display-name brackets, quoting and comments) are refused outright.
 export const emailRe = /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+\.[^\s@,;:<>()[\]"\\]+$/;
+/** NUL, or the mark a failed text conversion leaves behind: the real address is not known. */
+export const damagedRe = /[\0\ufffd]/;
 
 /**
  * What each header of a CSV does: the address, the name/company the template aliases, or a plain {{merge field}}.
@@ -130,7 +132,7 @@ function finishRecords(records, limit) {
   let duplicates = 0;
 
   for (const rec of records) {
-    if (!emailRe.test(rec._email)) { invalid++; continue; }
+    if (!emailRe.test(rec._email) || damagedRe.test(rec._email)) { invalid++; continue; }
     const key = rec._email.toLowerCase();
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);

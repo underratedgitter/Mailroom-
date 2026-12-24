@@ -26,7 +26,7 @@ import { errMsg, errCode, errStatus, httpError } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
 import { BUNDLED_TEMPLATES, rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
-import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy, listsInUse } from './routes/schedule.mjs';
+import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy, queuedLists } from './routes/schedule.mjs';
 import { readFileSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -589,7 +589,7 @@ const serverState = {
   endSessions: (username) => sessions.deleteOwnedBy(username),
   configFilePath: configFile.path,
   isShuttingDown: () => shuttingDown,
-  listsInUse: () => listsInUse(serverState),
+  queuedLists: () => queuedLists(serverState),
 };
 
 // ── Static page ──────────────────────────────────────────────────────
@@ -715,7 +715,8 @@ async function route(req, res) {
       });
     }
     try {
-      addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false, recipientLists: serverState.listsInUse() });
+      const { invalid } = addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false, recipientLists: serverState.queuedLists() });
+      if (invalid.length) throw new Error('the address in the link is damaged');
     } catch (err) {
       // Never say it worked: mail programs try again after an error, and people need to know.
       console.error('[unsubscribe] request not recorded:', errMsg(err));

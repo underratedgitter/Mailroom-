@@ -270,7 +270,7 @@ export function realPath(path) {
  * @param {string} path
  * @returns {string}
  */
-function realFile(path) {
+export function realFile(path) {
   const real = realPath(path);
   return process.platform === 'darwin' || process.platform === 'win32' ? real.toLowerCase() : real;
 }

@@ -5,7 +5,7 @@ import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } 
 import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
 import { inlineAssetsHash, resolveInput, snapshotInlineAssets } from './recipients.mjs';
-import { delayFrom, mailedLists, runningJob, startCampaign } from './send.mjs';
+import { delayFrom, runningJob, startCampaign } from './send.mjs';
 import { complianceIssue } from './settings.mjs';
 import { assetsDirFor, rel, safePath } from './templates.mjs';
 
@@ -107,15 +107,15 @@ export function isScheduleStorageHealthy(state) {
 }
 
 /**
- * The recipient files the server has mailed or queued: nothing may be written
- * to one of them as if it were the do-not-email list. A queue that cannot be
- * read adds none, so people can still opt out.
+ * The recipient files of queued campaigns: nothing may be written to one of
+ * them as if it were the do-not-email list. A queue that cannot be read adds
+ * none, so people can still opt out.
  * @param {ServerState} state
  * @returns {string[]}
  */
-export function listsInUse(state) {
+export function queuedLists(state) {
   const queued = isScheduleStorageHealthy(state) ? lastQueueCheck?.lists ?? [] : [];
-  return [...mailedLists(), ...queued.map((list) => resolve(state.root, list))];
+  return queued.map((list) => resolve(state.root, list));
 }
 
 /**

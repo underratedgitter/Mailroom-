@@ -8,7 +8,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { configProblems } from '../src/lib/config.mjs';
-import { addSuppressed, isSuppressed, isSuppressionStorageHealthy, loadSuppressed, loadSuppressionEntries, readLog, removeSuppressed, runCampaign } from '../src/lib/core.mjs';
+import { addSuppressed, isSuppressed, isSuppressionStorageHealthy, loadSuppressed, loadSuppressionEntries, parseRecipients, readLog, removeSuppressed, runCampaign } from '../src/lib/core.mjs';
 import { signUnsubscribeToken } from '../src/lib/mailer.mjs';
 import { get, post, reviewedSend, startServer, wait } from './helpers/server.mjs';
 import { startSmtpSink } from './helpers/smtp-sink.mjs';
@@ -304,6 +304,66 @@ for (const [how, env, use] of [
   });
 }
 
+test('a mailed list stays known for as long as the server runs', async (t) => {
+  const box = await mailbox(t);
+  const l = await guardServer(t, box.env, addTeam);
+  const { base } = l.server;
+  const run = async (overrides) => jobResult(base, (await reviewedSend(base, draft(overrides))).data.jobId);
+  await run();
+  writeFileSync(join(l.dir, 'data', 'other.csv'), 'email\nother@example.com\n');
+  for (let i = 0; i < 21; i++) await run({ csv: 'data/other.csv', campaign: `other-${i}` });
+
+  const optOut = async () => (await fetch(`${base}/unsubscribe?token=${encodeURIComponent(signUnsubscribeToken('blocked@example.com', SECRET))}`, {
+    method: 'POST', headers: { host: HOST, 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click',
+  })).status;
+  rmSync(l.suppressed);
+  symlinkSync(l.team, l.suppressed);
+  assert.equal(await optOut(), 500, 'a link to the list');
+  rmSync(l.suppressed);
+  renameSync(l.team, l.suppressed);
+  assert.equal(await optOut(), 500, 'the renamed list');
+  assert.equal(readFileSync(l.suppressed, 'utf8'), TEAM);
+  rmSync(l.suppressed);
+  writeFileSync(l.suppressed, BLOCKED);
+  assert.equal(await optOut(), 200, 'a list of its own again');
+});
+
+test('trying to mail the do-not-email list itself does not stop later opt-outs', async (t) => {
+  const l = useLists(t);
+  await assert.rejects(runCampaign({
+    recipients: [person('gone@example.com')], templateHtml: '<p>Hi</p>', subjectTemplate: 'Hi', delayMs: 0, suppressionPath: l.suppressed, recipientLists: [l.suppressed],
+    mailer: { cfg: {}, send: async () => assert.fail('nothing may be sent') },
+  }), UNREADABLE);
+  assert.deepEqual(addSuppressed(l.suppressed, ['gone@example.com']).added, ['gone@example.com']);
+});
+
+test('an unsubscribe link for an address that cannot be stored is not answered with success', async (t) => {
+  const l = await guardServer(t, { MAILROOM_WEBHOOK_SECRET: 'webhook-secret-123456789' });
+  const { base } = l.server;
+  for (const oneClick of [true, false]) {
+    const token = signUnsubscribeToken('jos\ufffd@example.com', SECRET);
+    const res = await fetch(`${base}/unsubscribe${oneClick ? `?token=${encodeURIComponent(token)}` : ''}`, {
+      method: 'POST',
+      headers: { host: HOST, 'content-type': 'application/x-www-form-urlencoded', ...(oneClick ? {} : { origin: `https://${HOST}` }) },
+      body: oneClick ? 'List-Unsubscribe=One-Click' : new URLSearchParams({ token }),
+    });
+    assert.equal(res.status, 500);
+    assert.match(await res.text(), /not been unsubscribed/i);
+  }
+  assert.doesNotMatch(l.server.output(), /jos/, 'no address in the server log');
+});
+
+test('a complaint about an address that cannot be stored is counted as not applied', async (t) => {
+  const l = await guardServer(t, { MAILROOM_WEBHOOK_SECRET: 'webhook-secret-123456789' });
+  const hook = await post(l.server.base, '/api/webhooks/bounces', { type: 'complaint', emails: ['jos\ufffd@example.com', 'gone@example.com'] }, { authorization: 'Bearer webhook-secret-123456789' });
+  assert.deepEqual([hook.data.added, hook.data.ignoredUnknown], [['gone@example.com'], 1]);
+});
+
+test('an address whose opt-out could not be stored is not mailed', () => {
+  const { recipients, invalid } = parseRecipients('email\njos\ufffd@example.com\nok@example.com\n');
+  assert.deepEqual([recipients.map((rec) => rec._email), invalid], [['ok@example.com'], 1]);
+});
+
 test('the --suppress command fails with a clear message', () => {
   const l = lists();
   l.swap();
@@ -446,6 +506,8 @@ test('a file that is not a do-not-email list is refused, not read as empty', () 
     'a lone carriage return between two people': 'email\ngood@example.com\nblocked@example.com\rthird@example.com\n',
     'a web page on one line': '<html><body>Sign in</body></html>\n',
     'an error message on one line': 'Not found\n',
+    'an error message about mail': 'mail service unavailable\n',
+    'an error message about an address': 'Address not found, try again\n',
     'JSON on one line': '{"error":"expired"}\n',
     'bytes that are not UTF-8': Buffer.from([0xff, 0xfe, 0x81]),
     'one address that is not UTF-8': Buffer.concat([Buffer.from('email\ngood@example.com\nblock'), Buffer.from([0xe9]), Buffer.from('d@example.com\n')]),
@@ -455,6 +517,8 @@ test('a file that is not a do-not-email list is refused, not read as empty', () 
     'a row without its address': 'email,reason,added\ngood@example.com,manual,\n,unsubscribe,2026-01-01\n',
     'a web page above addresses': '<html>\ngood@example.com\n',
     'several people on one line': 'good@example.com,blocked@example.com\n',
+    'a person inside a quoted field left open by mistake': 'email,note\ngood@example.com,"vip\nblocked@example.com,5"\n',
+    'UTF-16 text without its mark': Buffer.from('blocked@example.com\r\n', 'utf16le'),
     'several people under one column': 'email\ngood@example.com;blocked@example.com\n',
   })) {
     writeFileSync(l.suppressed, content);
@@ -470,6 +534,8 @@ test('every do-not-email list that worked before still does', () => {
     ['blank lines', '\n\r\n', 0],
     ['header only', 'email,reason,added\n', 0],
     ['a header in another language', 'Adresse\n', 0],
+    ...['Email', 'E-Mail', 'e-mail address', 'Email_Address', 'EmailAddress', 'email id', 'mail', 'address', 'Adres', 'E-Mail-Adresse'].map((name) => [`only the header ${name}`, `"${name}";"Notes"\r\n`, 0]),
+    ['one address and a closing carriage return', 'blocked@example.com\r', 1],
     ['header and empty rows', 'email,reason,added\n,,\n;;\n', 0],
     ['comments', '# kept by hand, ask boss@example.com\nemail\n# nobody yet\n', 0],
     ['no header', 'blocked@example.com\n', 1],
@@ -481,6 +547,79 @@ test('every do-not-email list that worked before still does', () => {
     writeFileSync(l.suppressed, content);
     assert.equal(loadSuppressed(l.suppressed).size, count, label);
   }
+});
+
+/** The rows Mailroom 2.1.0 adds to a list, whatever is in it already. */
+function add210(existing, emails, reason) {
+  const label = String(reason || 'manual').replace(/[\r\n,;"]+/g, ' ').trim().slice(0, 80) || 'manual';
+  const lead = !existing ? 'email,reason,added\n' : existing.endsWith('\n') ? '' : '\n';
+  return existing + lead + emails.map((email) => `${email},${label},2026-11-30T08:15:00.000Z\n`).join('');
+}
+
+test('every list that Mailroom 2.1.0 wrote or added to is read in full', () => {
+  const l = lists();
+  const people = ['blocked@example.com', '#tag@example.com', "o'neil+news@example.com", '{id}@example.com', 'jos\u00e9@example.com', 'bell\u0007@example.com'];
+  const starts = {
+    'a new list': '',
+    'a plain list': 'first@example.com\n',
+    'a plain list without its last line end': 'first@example.com',
+    'an emptied list': '\n',
+    'only a byte order mark': '\ufeff',
+    'an email column': 'email\nfirst@example.com\n',
+    'a Windows list with semicolons': '\ufeff"Email";"Reason";"Added"\r\n"first@example.com";"asked; twice";"2026"\r\n\r\n',
+    'a tab separated list': 'E-Mail\tNotes\r\nfirst@example.com\tasked\r\n',
+    'more columns': 'email,reason,added,notes,by\nfirst@example.com,manual,2026,"said ""no"", twice",boss@example.com\n',
+    'notes over several lines': 'email,notes\r\nfirst@example.com,"called\r\n\r\nagain, by phone"\r\n',
+    'notes over several lines without a header': 'first@example.com, "called\nagain"',
+    comments: '# ask "Bob", or boss@example.com\n\nemail\n# one so far\nfirst@example.com\n',
+    'a quote that is only a character': 'email,notes\nfirst@example.com,5" pipe\n',
+    'a quote that is never closed': 'email,notes\nfirst@example.com,"pipe',
+  };
+  for (const [label, start] of Object.entries(starts)) {
+    for (const reason of ['unsubscribe', 'boss@example.com', 'boss@example.com\tand me@example.com', 'said "no", twice', 'odd\0\u0007\ufffd', '# <none>']) {
+      writeFileSync(l.suppressed, add210(start, people, reason));
+      const wanted = [...people, ...(start.includes('first@') ? ['first@example.com'] : [])];
+      assert.deepEqual([...loadSuppressed(l.suppressed)].sort(), wanted.sort(), `${label}, ${reason}`);
+      // It can still be changed, and nobody else is lost.
+      assert.deepEqual(removeSuppressed(l.suppressed, ['blocked@example.com']).removed, ['blocked@example.com']);
+      assert.deepEqual(addSuppressed(l.suppressed, ['new@example.com']).added, ['new@example.com']);
+      const after = [...wanted.filter((email) => email !== 'blocked@example.com'), 'new@example.com'];
+      assert.deepEqual([...loadSuppressed(l.suppressed)].sort(), after.sort(), `${label}, ${reason}: changed`);
+    }
+  }
+});
+
+test('columns are read as CSV, and a removal takes the whole record and nothing else', () => {
+  const l = lists();
+  const kept = '# by hand\r\nemail,reason,added,notes\r\n"a@example.com","asked, twice",2026-01-01,"one\r\ntwo ""2"""\r\n\r\n';
+  writeFileSync(l.suppressed, `${kept}b@example.com,manual,2026-01-02,"three\r\nfour"\r\nc@example.com,manual,2026-01-03,\r\n`);
+  assert.deepEqual(loadSuppressionEntries(l.suppressed)[0], { email: 'a@example.com', reason: 'asked, twice', added: '2026-01-01' });
+  removeSuppressed(l.suppressed, ['b@example.com']);
+  assert.equal(readFileSync(l.suppressed, 'utf8'), `${kept}c@example.com,manual,2026-01-03,\r\n`);
+});
+
+test('the message names the line where the faulty record starts', () => {
+  const l = lists();
+  const start = 'email,notes\r\na@example.com,"one\r\ntwo\r\nthree"\r\n\r\n';
+  for (const [record, problem] of [
+    ['nobody,"four\r\nfive"\r\n', /: line 6 does not start with an address$/],
+    ['b@example.com,"vip\r\nc@example.com,5"\r\n', /: line 6 has a quoted field with an address at the start of a line/],
+    ['b@example.com,note,c@example.com\r\n', /: line 6 has more than one address$/],
+    ['b@example.com,one\rc@example.com,two\r\n', /: line 6 has a carriage return/],
+  ]) {
+    writeFileSync(l.suppressed, start + record);
+    assert.throws(() => loadSuppressed(l.suppressed), problem);
+  }
+});
+
+test('the list can still be used after its last address is removed', () => {
+  const l = lists();
+  writeFileSync(l.suppressed, '# por tel\u00e9fono\nDirecci\u00f3n\nblocked@example.com\n');
+  removeSuppressed(l.suppressed, ['blocked@example.com']);
+  assert.equal(loadSuppressed(l.suppressed).size, 0);
+  assert.match(readFileSync(l.suppressed, 'utf8'), /^# por tel\u00e9fono\n/);
+  addSuppressed(l.suppressed, ['gone@example.com']);
+  assert.equal(isSuppressed(l.suppressed, 'gone@example.com'), true);
 });
 
 test('a campaign runs without a list yet, and with a list linked to a separate file', async (t) => {

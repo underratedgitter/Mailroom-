@@ -534,9 +534,12 @@ sends alike:
   `reason: "suppressed"` and counted in the preview, the confirmation dialog
   and the run summary. No file yet means nobody is on it. A link to a separate
   file works, but nothing is sent, and a running campaign stops before its next
-  message, if the file cannot be read, has addresses outside the first column,
-  or is also the signup list or a list being mailed. Fix the file, then run the
-  campaign again under the same name to resume it.
+  message, if the file is not readable UTF-8 text, is also the signup list or a
+  list being mailed, or leads to another file than at the start of the run.
+  Every line must be a `#` comment, the header, or a row that starts with one
+  address; any other line stops sending too, because it may be somebody who
+  opted out. Fix the file, then run the campaign again under the same name to
+  resume it.
 - **Hard bounces at send time.** When the recipient's server refuses the
   address while Mailroom is still connected (a permanent `5.1.x` reply such as
   `550 5.1.1 user unknown`, or `5.2.1` mailbox disabled), the address is added
@@ -692,7 +695,10 @@ What stays with you, because it cannot be done from inside the app:
   stores a SHA-256 of the template and of the images it uses too. If either has
   changed by the time it fires, the entry fails with *Template changed since
   scheduling* or *Images changed since scheduling* (shown on the Schedule page)
-  and nothing is sent; schedule it again after checking them. Entries scheduled by older versions are not checked.
+  and nothing is sent; schedule it again after checking them. An entry from an
+  older version that did not record its recipient lists fails as well, even if it
+  was interrupted halfway: review it on the Send page and send or schedule it
+  again under the same campaign name to skip people already mailed.
 - A CSV with an unclosed quote is rejected (`Unclosed quote starting on line
   N`) instead of silently dropping every row after it. Lists Mailroom saves
   from the paste box prefix any name, company or address that starts with `=`,
@@ -728,7 +734,9 @@ config volume and the `data/`, `templates/` and `logs/` mounts.
   removing the setting and restarting. Due campaigns within the grace window
   and interrupted campaigns can resume automatically after that restart.
 - To move from a checkout to an external state directory, stop Mailroom and
-  copy the existing `data/`, `templates/` and `logs/` folders into it. Point
+  copy the existing `data/`, `templates/` and `logs/` folders into it. A new
+  state directory gets only the bundled example templates, and the first start
+  prints a reminder if the install folder has others. Point
   `MAILROOM_CONFIG` at the existing settings file, or copy it securely to
   `config.env` in the new directory. Keep the old state until the new instance
   has passed verification.

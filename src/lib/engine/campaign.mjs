@@ -5,7 +5,7 @@ import { render, renderSubject } from './render.mjs';
 import { logLimits, readCampaignLog, sentAddresses, uncertainAddresses, recipientSkipReason, appendLog, recordPendingSend } from './send-log.mjs';
 import { lockCampaign } from './campaign-lock.mjs';
 import { defaultSuppressionPath } from './paths.mjs';
-import { isSuppressed, addSuppressed } from './suppression.mjs';
+import { suppressionForRun } from './suppression.mjs';
 import { HOUR_MS, DAY_MS, rateLimitsFromEnv, createRateLimiter, createPacer } from './rate.mjs';
 import { isTransient, isPolicyBlock, isMailboxFull, isHardBounce, failureDetails, isFatal } from './failures.mjs';
 
@@ -79,6 +79,7 @@ async function sendCampaign({
   };
 
   const total = recipients.length;
+  const suppression = suppressionForRun(suppressionPath, recipientLists);
 
   // This runs under the campaign lock. Preserve any interrupted attempt before
   // reusing the pending file for another recipient.
@@ -162,7 +163,7 @@ async function sendCampaign({
       onEvent({ type: 'progress', index: i + 1, total, status: 'skip', email: addr, reason });
     };
 
-    const reason = recipientSkipReason(addr, sentAtStart, unresolved, (email) => isSuppressed(suppressionPath, email, recipientLists))
+    const reason = recipientSkipReason(addr, sentAtStart, unresolved, (email) => suppression.has(email))
       ?? reviewHolds?.get(addr.toLowerCase());
     if (reason) { skip(reason); continue; }
 
@@ -188,7 +189,7 @@ async function sendCampaign({
       rmSync(`${logPath}.pending`, { force: true });
     };
     for (let attempt = 1; attempt <= 3; attempt++) {
-      if (isSuppressed(suppressionPath, addr, recipientLists)) {
+      if (suppression.has(addr)) {
         skip('suppressed');
         continue recipientsLoop;
       }
@@ -251,7 +252,7 @@ async function sendCampaign({
       else { failed++; failures.push({ email: addr, error: result.error }); }
       // The server said this mailbox does not exist: never write to it again.
       const bounced = !result.uncertain && isHardBounce(result);
-      if (bounced) addSuppressed(suppressionPath, [addr], 'hard-bounce', { createParent: false });
+      if (bounced) suppression.add(addr, 'hard-bounce');
       finishAttempt({ status, ...failureDetails(result) });
       onEvent({ type: 'progress', index: i + 1, total, status, email: addr, error: result.error, ...(bounced ? { reason: 'hard-bounce' } : {}) });
 

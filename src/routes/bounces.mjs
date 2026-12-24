@@ -263,11 +263,12 @@ export const routes = [
         else complaints.push(...signal.addresses);
       }
 
+      const writing = { createParent: false, recipientLists: state.listsInUse() };
       const bounceRes = hardBounces.length
-        ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce', { createParent: false })
+        ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce', writing)
         : { added: [], already: [] };
       const complaintRes = complaints.length
-        ? addSuppressed(state.suppressionPath, complaints, 'complaint', { createParent: false })
+        ? addSuppressed(state.suppressionPath, complaints, 'complaint', writing)
         : { added: [], already: [] };
 
       return json(200, {

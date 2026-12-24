@@ -189,6 +189,121 @@ test('a hard bounce during a campaign stops the run instead of landing on the si
   l.assertUntouched('campaign');
 });
 
+const HARD_BOUNCE = { success: false, error: '550 5.1.1 no such user', response: '550 5.1.1 no such user', responseCode: 550, code: 'EENVELOPE', command: 'RCPT TO' };
+
+/** Mails gone@ and next@, and changes the files while the server is refusing gone@. */
+async function bounceRun(l, change, { fail = true } = {}) {
+  const sent = [];
+  const run = runCampaign({
+    recipients: ['gone@example.com', 'next@example.com'].map((email) => ({ _email: email, _name: '', _company: '' })),
+    templateHtml: 'x', subjectTemplate: 'x', delayMs: 0, suppressionPath: l.suppressed, recipientLists: [l.team],
+    mailer: { cfg: {}, send: async ({ to }) => { sent.push(to); if (sent.length === 1) change(); return fail ? HARD_BOUNCE : { success: true }; } },
+  });
+  return { sent, result: await run.catch((err) => err) };
+}
+
+test('a hard bounce goes to the list the run started with, and the run stops when the setting moved', async (t) => {
+  const l = useLists(t);
+  addTeam(l);
+  const started = join(l.dir, 'started.csv');
+  const other = join(l.dir, 'other.csv');
+  renameSync(l.suppressed, started);
+  symlinkSync(started, l.suppressed);
+  writeFileSync(other, 'email,reason,added\n');
+  const { sent, result } = await bounceRun(l, () => { rmSync(l.suppressed); symlinkSync(other, l.suppressed); });
+  assert.match(readFileSync(started, 'utf8'), /\ngone@example\.com,hard-bounce,/);
+  assert.equal(readFileSync(other, 'utf8'), 'email,reason,added\n');
+  assert.match(String(result.message), UNREADABLE);
+  assert.deepEqual(sent, ['gone@example.com']);
+});
+
+for (const [how, change] of [
+  ['a symbolic link to', (l) => { rmSync(l.suppressed); symlinkSync(l.team, l.suppressed); }],
+  ['a hard link to', (l) => { rmSync(l.suppressed); linkSync(l.team, l.suppressed); }],
+  ['the renamed file of', (l) => renameSync(l.team, l.suppressed)],
+]) {
+  test(`a run neither writes to nor trusts a do-not-email list that became ${how} its recipient list`, async (t) => {
+    for (const fail of [true, false]) {
+      const l = useLists(t);
+      addTeam(l);
+      const { sent, result } = await bounceRun(l, () => change(l), { fail });
+      assert.match(String(result.message), fail ? REFUSED : UNREADABLE);
+      assert.deepEqual(sent, ['gone@example.com']);
+      assert.equal(readFileSync(l.suppressed, 'utf8'), TEAM);
+    }
+  });
+}
+
+test('a hard bounce is not saved where the list used to be once that file is gone', async (t) => {
+  const l = useLists(t);
+  addTeam(l);
+  const started = join(l.dir, 'started.csv');
+  renameSync(l.suppressed, started);
+  symlinkSync(started, l.suppressed);
+  const { result } = await bounceRun(l, () => {
+    renameSync(started, join(l.dir, 'moved.csv'));
+    rmSync(l.suppressed);
+    symlinkSync(join(l.dir, 'moved.csv'), l.suppressed);
+  });
+  assert.match(String(result.message), REFUSED);
+  assert.equal(existsSync(started), false);
+  assert.equal(readFileSync(join(l.dir, 'moved.csv'), 'utf8'), BLOCKED);
+});
+
+test('an address or reason that would make the list unreadable is not written to it', (t) => {
+  const l = useLists(t);
+  assert.deepEqual(addSuppressed(l.suppressed, ['a\0@example.com', 'b\ufffd@example.com']).added, []);
+  assert.equal(readFileSync(l.suppressed, 'utf8'), BLOCKED);
+  addSuppressed(l.suppressed, ['c@example.com'], 'asked\0by\tphone');
+  writeFileSync(l.suppressed, 'blocked@example.com\n');
+  addSuppressed(l.suppressed, ['d@example.com'], 'boss@example.com');
+  assert.deepEqual([...loadSuppressed(l.suppressed)].sort(), ['blocked@example.com', 'd@example.com']);
+});
+
+test('after a removal, a list that disappears is not a new install', (t) => {
+  const l = useLists(t);
+  addSuppressed(l.suppressed, ['gone@example.com']);
+  removeSuppressed(l.suppressed, ['gone@example.com']);
+  renameSync(l.suppressed, `${l.suppressed}.moved`);
+  assert.throws(() => isSuppressed(l.suppressed, 'blocked@example.com'), UNREADABLE);
+  assert.throws(() => removeSuppressed(l.suppressed, ['blocked@example.com']), UNREADABLE);
+});
+
+test('a removal refuses a list it cannot read in full', (t) => {
+  const l = useLists(t);
+  const damaged = Buffer.concat([Buffer.from(BLOCKED), Buffer.from('gone@example.com,Jos'), Buffer.from([0xe9]), Buffer.from('\n')]);
+  writeFileSync(l.suppressed, damaged);
+  assert.throws(() => removeSuppressed(l.suppressed, ['blocked@example.com']), UNREADABLE);
+  assert.deepEqual(readFileSync(l.suppressed), damaged);
+});
+
+for (const [how, env, use] of [
+  ['mailed', {}, (base) => reviewedSend(base, draft()).then((res) => jobResult(base, res.data.jobId))],
+  ['queued', {}, (base) => post(base, '/api/schedule', draft({ at: new Date(Date.now() + 600_000).toISOString() }))],
+]) {
+  test(`nothing is written when the do-not-email list became a list the server has ${how}`, async (t) => {
+    const box = await mailbox(t);
+    const l = await guardServer(t, { ...box.env, MAILROOM_WEBHOOK_SECRET: 'webhook-secret-123456789', ...env }, addTeam);
+    const { base } = l.server;
+    await use(base);
+    rmSync(l.suppressed);
+    symlinkSync(l.team, l.suppressed);
+    const auth = { authorization: 'Bearer webhook-secret-123456789' };
+    for (const [path, body, headers] of [
+      ['/api/suppress', { emails: ['gone@example.com'] }],
+      ['/api/unsuppress', { emails: ['blocked@example.com'] }],
+      ['/api/webhooks/bounces', { type: 'hard-bounce', email: 'gone@example.com' }, auth],
+      ['/api/webhooks/bounces', { type: 'complaint', email: 'gone@example.com' }, auth],
+    ]) assert.equal((await post(base, path, body, headers)).status, 500, path);
+    const res = await fetch(`${base}/unsubscribe?token=${encodeURIComponent(signUnsubscribeToken('gone@example.com', SECRET))}`, {
+      method: 'POST', headers: { host: HOST, 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click',
+    });
+    assert.equal(res.status, 500);
+    assert.equal(readFileSync(l.team, 'utf8'), TEAM);
+    assert.match(l.server.output(), /do-not-email list was not changed: it is the same file as the recipient list/);
+  });
+}
+
 test('the --suppress command fails with a clear message', () => {
   const l = lists();
   l.swap();
@@ -328,6 +443,19 @@ test('a file that is not a do-not-email list is refused, not read as empty', () 
     'opt-outs added below an unread import': 'name,email\nBlocked,blocked@example.com\ngone@example.com,unsubscribe,2026-01-01\n',
     'a web page': '<html>\n<body>Sign in</body>\n</html>\n',
     'old Mac line endings': 'email\rblocked@example.com\rgone@example.com\r',
+    'a lone carriage return between two people': 'email\ngood@example.com\nblocked@example.com\rthird@example.com\n',
+    'a web page on one line': '<html><body>Sign in</body></html>\n',
+    'an error message on one line': 'Not found\n',
+    'JSON on one line': '{"error":"expired"}\n',
+    'bytes that are not UTF-8': Buffer.from([0xff, 0xfe, 0x81]),
+    'one address that is not UTF-8': Buffer.concat([Buffer.from('email\ngood@example.com\nblock'), Buffer.from([0xe9]), Buffer.from('d@example.com\n')]),
+    'an address damaged by an earlier conversion': 'email\ngood@example.com\nblock\ufffdd@example.com\n',
+    'a stray line': 'email\nblocked@example.com\nnot an address\n',
+    'a name around the address': 'email\ngood@example.com\nBlocked <blocked@example.com>\n',
+    'a row without its address': 'email,reason,added\ngood@example.com,manual,\n,unsubscribe,2026-01-01\n',
+    'a web page above addresses': '<html>\ngood@example.com\n',
+    'several people on one line': 'good@example.com,blocked@example.com\n',
+    'several people under one column': 'email\ngood@example.com;blocked@example.com\n',
   })) {
     writeFileSync(l.suppressed, content);
     assert.throws(() => isSuppressed(l.suppressed, 'blocked@example.com'), UNREADABLE, label);
@@ -347,7 +475,8 @@ test('every do-not-email list that worked before still does', () => {
     ['no header', 'blocked@example.com\n', 1],
     ['byte order mark, quotes and semicolons', '\ufeff"Email";"Reason"\r\n"Blocked@Example.com";"manual"\r\n', 1],
     ['an address in the reason', 'email,reason,added\nblocked@example.com,boss@example.com,2026\n', 1],
-    ['a stray line', 'email\nblocked@example.com\nnot an address\n', 1],
+    ['doubled carriage returns', 'email\r\r\nblocked@example.com\r\r\n', 1],
+    ['a header in another language above an address', 'Direcci\u00f3n\nblocked@example.com\n', 1],
   ]) {
     writeFileSync(l.suppressed, content);
     assert.equal(loadSuppressed(l.suppressed).size, count, label);
@@ -551,7 +680,7 @@ test('a scheduled campaign stopped mid-run keeps its progress, and an interrupte
     addTeam(made);
     first.swap = made.swap;
     writeFileSync(join(made.dir, 'schedule.json'), JSON.stringify([{
-      id: 'cut-short', at, campaign: 'guarded', subject: 'Hi', template: TEMPLATE, delay: 0, status: 'pending', interrupted: true, error: null, result: null,
+      id: 'cut-short', at, campaign: 'guarded', subject: 'Hi', template: TEMPLATE, delay: 0, status: 'pending', interrupted: true, error: null, result: null, lists: ['data/team.csv'],
       recipients: ['first@example.com', 'blocked@example.com', 'last@example.com'].map((email) => ({ email, name: '', company: '', fields: {} })),
     }]));
   });

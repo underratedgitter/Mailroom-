@@ -247,20 +247,31 @@ function signupProblem(env) {
 }
 
 /**
- * Where a path really leads, whether or not the file exists yet. macOS and
- * Windows file names ignore case by default, so case is folded there.
+ * Where a path really leads, whether or not the file exists yet.
+ * @param {string} path
+ * @returns {string}
+ */
+export function realPath(path) {
+  const real = resolve(path);
+  try {
+    return realpathSync(real);
+  } catch {
+    try {
+      return join(realpathSync(dirname(real)), basename(real));
+    } catch {
+      return real; // no such folder: use the path as written
+    }
+  }
+}
+
+/**
+ * A name to compare files by. macOS and Windows file names ignore case by
+ * default, so case is folded there.
  * @param {string} path
  * @returns {string}
  */
 function realFile(path) {
-  let real = resolve(path);
-  try {
-    real = realpathSync(real);
-  } catch {
-    try {
-      real = join(realpathSync(dirname(real)), basename(real));
-    } catch { /* no such folder: compare the path as written */ }
-  }
+  const real = realPath(path);
   return process.platform === 'darwin' || process.platform === 'win32' ? real.toLowerCase() : real;
 }
 

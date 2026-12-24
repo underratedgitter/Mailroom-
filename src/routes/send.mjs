@@ -39,6 +39,7 @@ import { rel } from './templates.mjs';
  *   done: boolean,
  *   summary: JobSummary | null,
  *   startedAt: string,
+ *   lists: string[],
  *   scheduleId?: string,
  *   finished: Promise<unknown>,
  *   resolveFinished: (value: unknown) => void,
@@ -82,11 +83,15 @@ export function runningJob() {
   return job && !job.done ? job : null;
 }
 
+/** The recipient files of the campaigns this process still remembers. */
+export const mailedLists = () => [...jobs.values()].flatMap((job) => job.lists);
+
 /**
  * @param {ServerState} state
+ * @param {string[]} lists
  * @returns {CampaignJob}
  */
-function createJob(state) {
+function createJob(state, lists) {
   if (state.isShuttingDown()) {
     throw httpError(503, 'Mailroom is shutting down');
   }
@@ -107,6 +112,7 @@ function createJob(state) {
     done: false,
     summary: null,
     startedAt: new Date().toISOString(),
+    lists,
     finished,
     resolveFinished,
   };
@@ -154,7 +160,7 @@ function emit(job, event) {
  * @returns {CampaignJob}
  */
 export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig(), inlineAssets, reviewHolds, actor = null, scheduleId } = {}) {
-  const job = createJob(state);
+  const job = createJob(state, input.csvPaths);
   const campaign = input.campaignId || null;
   appendAudit(state.auditPath, actor, 'send.started', {
     jobId: job.id,

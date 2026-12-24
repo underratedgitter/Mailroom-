@@ -26,7 +26,7 @@ import { errMsg, errCode, errStatus, httpError } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
 import { BUNDLED_TEMPLATES, rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
-import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy } from './routes/schedule.mjs';
+import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy, listsInUse } from './routes/schedule.mjs';
 import { readFileSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -447,6 +447,8 @@ async function sendConfirmation(email, name, source) {
   const link = `${cfg.publicUrl}/subscribe/confirm?token=${encodeURIComponent(token)}`;
   const mailer = createMailer(cfg);
   try {
+    // Checked before the reply too, but an opt-out may have come in since.
+    if (isSuppressed(SUPPRESSION_PATH, email)) return;
     const result = await mailer.send({
       to: email,
       subject: 'Confirm your subscription',
@@ -587,6 +589,7 @@ const serverState = {
   endSessions: (username) => sessions.deleteOwnedBy(username),
   configFilePath: configFile.path,
   isShuttingDown: () => shuttingDown,
+  listsInUse: () => listsInUse(serverState),
 };
 
 // ── Static page ──────────────────────────────────────────────────────
@@ -712,7 +715,7 @@ async function route(req, res) {
       });
     }
     try {
-      addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false });
+      addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false, recipientLists: serverState.listsInUse() });
     } catch (err) {
       // Never say it worked: mail programs try again after an error, and people need to know.
       console.error('[unsubscribe] request not recorded:', errMsg(err));
@@ -867,11 +870,16 @@ function prepareServer(host) {
   assertBindingIsSafe(host);
   if (STATE_ROOT !== ROOT) {
     mkdirSync(STATE_ROOT, { recursive: true, mode: 0o700 });
+    const firstStart = !existsSync(TEMPLATE_DIR);
     mkdirSync(TEMPLATE_DIR, { recursive: true });
     // Only the bundled files: any others belong to a Mailroom running in the
     // install folder, which may save or delete them during the copy.
-    for (const name of readdirSync(join(ROOT, 'templates')).filter((file) => BUNDLED_TEMPLATES.has(file))) {
+    const installed = readdirSync(join(ROOT, 'templates'));
+    for (const name of installed.filter((file) => BUNDLED_TEMPLATES.has(file))) {
       cpSync(join(ROOT, 'templates', name), join(TEMPLATE_DIR, name), { force: false });
+    }
+    if (firstStart && installed.some((file) => /\.html?$/i.test(file) && !BUNDLED_TEMPLATES.has(file))) {
+      console.log('\n  The install folder has templates besides the bundled examples. They were not copied; if they are yours, copy them into the templates folder of the state directory.');
     }
   }
   assertConfig(process.env, configPaths);

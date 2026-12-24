@@ -56,10 +56,18 @@ test('a new state folder gets the bundled templates only, and keeps its own edit
   const first = doctor();
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.deepEqual(readdirSync(join(state, 'templates')).sort(), bundled);
+  assert.equal(first.stdout.match(/were not copied/g)?.length, 1, first.stdout);
+  assert.doesNotMatch(first.stdout + first.stderr, /own\.html/);
 
   writeFileSync(join(state, 'templates', bundled[0]), 'edited');
-  assert.equal(doctor().status, 0);
+  const second = doctor();
+  assert.equal(second.status, 0);
   assert.equal(readFileSync(join(state, 'templates', bundled[0]), 'utf8'), 'edited');
+  assert.doesNotMatch(second.stdout, /were not copied/);
+
+  rmSync(join(app, 'templates', 'own.html'));
+  rmSync(state, { recursive: true });
+  assert.doesNotMatch(doctor().stdout, /were not copied/, 'nothing to say about the bundled files');
 });
 
 test('starting the server directly also refuses an old Node.js', () => {

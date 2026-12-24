@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { configProblems } from '../src/lib/config.mjs';
 import { signUnsubscribeToken, verifyUnsubscribeToken } from '../src/lib/mailer.mjs';
 import { addSubscriber, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from '../src/lib/signup.mjs';
@@ -231,6 +232,7 @@ test('MAILROOM_SIGNUP_LIST must be a plain .csv name and needs a public URL', ()
 /** Boots a server with signups on, a local SMTP sink, and its own state folder. */
 async function signupServer(t, extraEnv = {}) {
   const sink = await startSmtpSink();
+  t.after(() => sink.close());
   const dir = mkdtempSync(join(tmpdir(), 'mailroom-signup-srv-'));
   mkdirSync(join(dir, 'data'), { recursive: true });
   const server = await startServer({
@@ -246,7 +248,7 @@ async function signupServer(t, extraEnv = {}) {
       ...extraEnv,
     },
   });
-  t.after(async () => { await server.stop(); await sink.close(); });
+  t.after(server.stop);
   const listPath = join(dir, 'data', 'subscribers.csv');
   const submit = (fields, headers = {}) => fetch(`${server.base}/subscribe`, {
     method: 'POST',
@@ -448,6 +450,39 @@ test('the response does not reveal whether an address is new, subscribed or supp
   assert.equal((await s.mailTo('fresh@example.com')).length, 1);
   await wait(300);
   assert.deepEqual(s.sink.messages.map((m) => m.to[0]), ['<fresh@example.com>']);
+});
+
+test('an address that opts out just before its confirmation goes out gets no mail', async (t) => {
+  // Runs an opt-out in the gap between the reply and the mail.
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-late-'));
+  const hook = join(dir, 'late.mjs');
+  const done = join(dir, 'done');
+  writeFileSync(hook, `import { appendFileSync, writeFileSync } from 'node:fs';
+const later = globalThis.setImmediate;
+globalThis.setImmediate = (run, ...args) => later(() => {
+  appendFileSync(process.env.SUPPRESSION_FILE, 'late@example.com,unsubscribe,2026-01-01\\n');
+  writeFileSync(${JSON.stringify(done)}, '');
+  run(...args);
+});
+`);
+  const s = await signupServer(t, { SUPPRESSION_FILE: join(dir, 'suppressed.csv'), NODE_OPTIONS: `--import=${pathToFileURL(hook)}` });
+  await s.submit({ email: 'late@example.com' });
+  await s.submit({ email: 'other@example.com' });
+  assert.equal((await s.mailTo('other@example.com')).length, 1);
+  await wait(300);
+  assert.ok(existsSync(done));
+  assert.deepEqual(s.sink.messages.map((m) => m.to[0]), ['<other@example.com>']);
+  assert.doesNotMatch(s.server.output(), /late@example\.com/);
+});
+
+test('a signup server that does not start leaves no mail listener running', async (t) => {
+  const listeners = () => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
+  const before = listeners();
+  await t.test('start', async (sub) => {
+    await assert.rejects(signupServer(sub, { MAILROOM_SIGNUP_LIST: 'a/b.csv' }), /exited early/);
+  });
+  for (let i = 0; i < 20 && listeners() > before; i++) await wait(50); // a closed handle takes a turn to go
+  assert.equal(listeners(), before);
 });
 
 test('a suppressed address is checked again at confirmation and is not added', async (t) => {

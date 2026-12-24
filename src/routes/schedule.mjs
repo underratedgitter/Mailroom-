@@ -5,7 +5,7 @@ import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } 
 import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
 import { inlineAssetsHash, resolveInput, snapshotInlineAssets } from './recipients.mjs';
-import { delayFrom, runningJob, startCampaign } from './send.mjs';
+import { delayFrom, mailedLists, runningJob, startCampaign } from './send.mjs';
 import { complianceIssue } from './settings.mjs';
 import { assetsDirFor, rel, safePath } from './templates.mjs';
 
@@ -42,7 +42,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
 // Set by the CSV reader from the email, name and company columns; every other column is a merge field.
 const RECIPIENT_ALIASES = new Set(['_email', '_name', '_company']);
 const scheduleStatuses = new Set(['pending', 'sending', 'sent', 'missed', 'cancelled', 'failed']);
-/** @type {{ path: string, stamp: string | null, healthy: boolean } | null} */
+/** @type {{ path: string, stamp: string | null, healthy: boolean, lists: string[] } | null} */
 let lastQueueCheck = null;
 
 /** @param {unknown} value */
@@ -83,10 +83,10 @@ function readSchedule(state) {
     stamp = scheduleStamp(path);
     const parsed = stamp === null ? [] : JSON.parse(readFileSync(path, 'utf8'));
     if (!Array.isArray(parsed) || !parsed.every(isScheduleEntry)) throw new Error('Invalid schedule data');
-    lastQueueCheck = { path, stamp, healthy: true };
+    lastQueueCheck = { path, stamp, healthy: true, lists: [...new Set(parsed.flatMap((entry) => entry.lists ?? []))] };
     return parsed;
   } catch (cause) {
-    lastQueueCheck = stamp === undefined ? null : { path, stamp, healthy: false };
+    lastQueueCheck = stamp === undefined ? null : { path, stamp, healthy: false, lists: [] };
     const error = httpError(503, 'Cannot read the schedule. Check the schedule file before making changes.');
     throw Object.assign(error, { cause });
   }
@@ -104,6 +104,18 @@ export function isScheduleStorageHealthy(state) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The recipient files the server has mailed or queued: nothing may be written
+ * to one of them as if it were the do-not-email list. A queue that cannot be
+ * read adds none, so people can still opt out.
+ * @param {ServerState} state
+ * @returns {string[]}
+ */
+export function listsInUse(state) {
+  const queued = isScheduleStorageHealthy(state) ? lastQueueCheck?.lists ?? [] : [];
+  return [...mailedLists(), ...queued.map((list) => resolve(state.root, list))];
 }
 
 /**
@@ -169,6 +181,10 @@ async function fireScheduled(entry, state) {
   // Set again below if this run is cut short too.
   entry.interrupted = false;
   try {
+    // Without them nothing can tell whether the do-not-email list is now one of the lists being mailed.
+    if (!entry.lists) {
+      throw new Error('An older version of Mailroom queued this campaign without recording which lists it mails. Review it on the Send page, then send or schedule it again under the same campaign name; people already mailed are skipped.');
+    }
     const template = templateFor(entry, state);
     const campaignId = String(entry.campaign || '');
     /** @type {Recipient[]} */
@@ -190,7 +206,7 @@ async function fireScheduled(entry, state) {
     const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
     const job = startCampaign({
       parsed: { recipients },
-      csvPaths: (entry.lists || []).map((list) => resolve(state.root, list)),
+      csvPaths: entry.lists.map((list) => resolve(state.root, list)),
       templateHtml: template.html,
       templatePath: template.path,
       assetsDir: template.assetsDir,

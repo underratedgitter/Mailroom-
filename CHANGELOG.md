@@ -22,6 +22,8 @@
 - An address damaged by a text conversion (with `�` in it) counts as invalid and is not mailed, because its opt-out could not be saved. An unsubscribe link for one shows an error instead of a confirmation.
 - A new `MAILROOM_STATE_DIR` gets only the bundled example templates. Mailroom used to copy everything in the install's `templates/` folder, including your own, and could fail to start with `ENOENT` if another Mailroom was saving templates there. Copy your own templates over yourself when you move to a state directory; the first start prints a reminder if the install folder has any.
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
+- The desktop installers now contain the mail library. They were built without it, so the installed app could not start.
+- The desktop build is ready for code signing: see `docs/desktop-signing.md`.
 
 ## 2.2.0 (2026-12-18)
 

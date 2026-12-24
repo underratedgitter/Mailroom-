@@ -285,6 +285,9 @@ test('a missing suppression file means nobody is suppressed; a hand-edited one s
 
     const path = join(dir, 'edited.csv');
     writeFileSync(path, '# exported from the old tool\nA@Example.com\n"b@example.com",bounce\r\nc@example.com;spam\nnonsense');
+    // A line that cannot be read may be somebody who opted out, so the whole file is refused.
+    assert.throws(() => loadSuppressed(path), /Cannot read the suppression list .*line 5 does not start with an address/);
+    writeFileSync(path, '# exported from the old tool\nA@Example.com\n"b@example.com",bounce\r\nc@example.com;spam');
     assert.deepEqual([...loadSuppressed(path)].sort(), ['a@example.com', 'b@example.com', 'c@example.com']);
 
     // Appending to a file that lacks a trailing newline must not glue two rows together.

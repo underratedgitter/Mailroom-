@@ -7,13 +7,20 @@ import { badRequest } from '../errors.mjs';
 
 // ── CSV ──────────────────────────────────────────────────────────────
 /**
- * Minimal CSV parser: quoted fields, embedded commas, CRLF, BOM.
+ * Minimal CSV reader: quoted fields, embedded delimiters, LF, CRLF or CR line
+ * endings, BOM. The first row holds the lower-cased column names; blank rows
+ * are dropped. `mixed` marks a file with lone CRs among its LF line endings:
+ * they are ignored as before, although each may have been meant to end a row.
  * @param {string} raw
- * @returns {Record<string, string>[]}
+ * @returns {{ delimiter: string, newline: string, mixed: boolean, rows: string[][] }}
  */
-export function parseCsv(raw) {
+export function csvTable(raw) {
   const text = String(raw).replace(/^\uFEFF/, '');
-  const header = text.split('\n')[0];
+  // Without the quoted text, only real separators and line breaks are left.
+  const bare = text.replace(/"[^"]*(?:"|$)/g, '""');
+  const newline = bare.includes('\r') && !bare.includes('\n') ? '\r' : '\n';
+  const mixed = newline === '\n' && /\r(?![\r\n]|$)/.test(bare);
+  const header = bare.split(newline, 1)[0];
   const count = (/** @type {string} */ ch) => header.split(ch).length - 1;
   const delimiter = count('\t') > count(',') && count('\t') >= count(';')
     ? '\t'
@@ -32,7 +39,7 @@ export function parseCsv(raw) {
 
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '\n') line++;
+    if (ch === newline) line++;
     if (quoted) {
       if (ch === '"') {
         if (text[i + 1] === '"') { field += '"'; i++; }
@@ -42,7 +49,7 @@ export function parseCsv(raw) {
     }
     if (ch === '"') { quoted = true; quoteLine = line; continue; }
     if (ch === delimiter) { row.push(field); field = ''; continue; }
-    if (ch === '\n') {
+    if (ch === newline) {
       row.push(field); field = '';
       if (row.some((c) => c.trim() !== '')) rows.push(row);
       row = [];
@@ -55,9 +62,20 @@ export function parseCsv(raw) {
   row.push(field);
   if (row.some((c) => c.trim() !== '')) rows.push(row);
 
+  if (rows.length) rows[0] = rows[0].map((h) => h.trim().toLowerCase());
+  return { delimiter, newline, mixed, rows };
+}
+
+/**
+ * CSV text → one record per data row, keyed by column name.
+ * @param {string} raw
+ * @returns {Record<string, string>[]}
+ */
+export function parseCsv(raw) {
+  const { rows } = csvTable(raw);
   if (rows.length < 2) throw badRequest('CSV has no data rows');
 
-  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const headers = rows[0];
   return rows.slice(1).map((cells) => {
     /** @type {Record<string, string>} */
     const rec = {};
@@ -83,6 +101,8 @@ function pick(rec, keys) {
 // Characters that make a mailer split or rewrite the address (list separators,
 // display-name brackets, quoting and comments) are refused outright.
 export const emailRe = /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+\.[^\s@,;:<>()[\]"\\]+$/;
+/** NUL, or the mark a failed text conversion leaves behind: the real address is not known. */
+export const damagedRe = /[\0\ufffd]/;
 
 /**
  * What each header of a CSV does: the address, the name/company the template aliases, or a plain {{merge field}}.
@@ -112,7 +132,7 @@ function finishRecords(records, limit) {
   let duplicates = 0;
 
   for (const rec of records) {
-    if (!emailRe.test(rec._email)) { invalid++; continue; }
+    if (!emailRe.test(rec._email) || damagedRe.test(rec._email)) { invalid++; continue; }
     const key = rec._email.toLowerCase();
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
@@ -255,11 +275,29 @@ const neutralise = (value) => {
 /** @param {string} value */
 const restore = (value) => (value.startsWith("'") && FORMULA_START.test(value.slice(1)) ? value.slice(1) : value);
 
-/** @param {unknown} value */
-const csvCell = (value) => {
+/** @param {unknown} value @param {string} [delimiter] */
+const csvCell = (value, delimiter = ',') => {
   const text = neutralise(String(value ?? ''));
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  return /["\n\r]/.test(text) || text.includes(delimiter) ? `"${text.replace(/"/g, '""')}"` : text;
 };
+
+/**
+ * One recipient as a CSV line (no line break) under the given columns.
+ * @param {string[]} columns
+ * @param {Recipient} rec
+ * @param {string} [delimiter]
+ * @returns {string}
+ */
+export function csvRow(columns, rec, delimiter = ',') {
+  return columns.map((col) => {
+    const key = col.toLowerCase();
+    if (Object.hasOwn(rec, key)) return rec[key];
+    if (EMAIL_KEYS.includes(key)) return rec._email;
+    if (NAME_KEYS.includes(key)) return rec._name;
+    if (COMPANY_KEYS.includes(key)) return rec._company;
+    return '';
+  }).map((value) => csvCell(value, delimiter)).join(delimiter);
+}
 
 /**
  * Writes recipients back out as an RFC 4180 CSV with explicit columns and formula neutralisation.
@@ -269,18 +307,8 @@ const csvCell = (value) => {
  */
 export function csvRowsToCsv(columns, recipients) {
   const cols = columns.length ? columns : ['email', 'name', 'company'];
-  const lines = [cols.map(csvCell).join(',')];
-  for (const rec of recipients) {
-    const row = cols.map((col) => {
-      const key = col.toLowerCase();
-      if (Object.hasOwn(rec, key)) return rec[key];
-      if (EMAIL_KEYS.includes(key)) return rec._email;
-      if (NAME_KEYS.includes(key)) return rec._name;
-      if (COMPANY_KEYS.includes(key)) return rec._company;
-      return '';
-    });
-    lines.push(row.map(csvCell).join(','));
-  }
+  const lines = [cols.map((col) => csvCell(col)).join(',')];
+  for (const rec of recipients) lines.push(csvRow(cols, rec));
   return `${lines.join('\n')}\n`;
 }
 

@@ -23,13 +23,13 @@ import { defaultAuditPath } from './lib/audit.mjs';
 import { createUserStore, defaultUsersPath, FIRST_ADMIN, MAX_PASSWORD_LENGTH, normalizeUsername } from './lib/users.mjs';
 import { loadConfig, assertConfig, configProblems, workspaceRoot } from './lib/config.mjs';
 import { allowedTopics } from './lib/sns.mjs';
-import { errMsg, errCode, errStatus } from './lib/errors.mjs';
+import { errMsg, errCode, errStatus, httpError } from './lib/errors.mjs';
 import { dispatchApi, fail, json, readJson } from './routes/index.mjs';
-import { rel as relInScope } from './routes/templates.mjs';
+import { BUNDLED_TEMPLATES, rel as relInScope } from './routes/templates.mjs';
 import { runningJob } from './routes/send.mjs';
-import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy } from './routes/schedule.mjs';
-import { readFileSync, existsSync, cpSync, mkdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { startScheduler, stopScheduler, isTicking, isSchedulerRunning, isSchedulerPaused, isScheduleStorageHealthy, queuedLists } from './routes/schedule.mjs';
+import { readFileSync, existsSync, cpSync, mkdirSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createMailer,
@@ -37,16 +37,19 @@ import {
   defaultLogPath,
   defaultSuppressionPath,
   loadOrCreateUnsubscribeSecret,
+  signupListPath,
   verifyUnsubscribeToken,
   addSuppressed,
   isSuppressed,
   isSuppressionStorageHealthy,
+  loadSuppressed,
+  SuppressionReadError,
   resolveSmtpConfig,
   SIGNAL_EXIT,
   describeInterruption,
 } from './lib/core.mjs';
 import { missingSmtpFields, previousUnsubscribeSecrets } from './lib/mailer.mjs';
-import { addSubscriber, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
+import { addSubscriber, consentTerms, isSignupAddress, isSubscribed, mailboxKey, signConfirmToken, verifyConfirmToken } from './lib/signup.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse} ServerResponse */
@@ -73,8 +76,12 @@ const TEMPLATE_DIR = join(STATE_ROOT, 'templates');
 const LOG_PATH = defaultLogPath();
 const SUPPRESSION_PATH = defaultSuppressionPath();
 // Public signup is off unless a list is named (config.mjs checks the name).
-const SIGNUP_LIST = String(process.env.MAILROOM_SIGNUP_LIST || '').trim();
-const SIGNUP_PATH = SIGNUP_LIST ? join(DATA_DIR, SIGNUP_LIST) : '';
+const SIGNUP_PATH = signupListPath();
+const SIGNUP_LIST = basename(SIGNUP_PATH);
+// Shown where people sign up and confirm, and saved with each new subscriber.
+// The text is compared and recorded exactly as it is displayed.
+const SIGNUP_NOTICE = String(process.env.MAILROOM_SIGNUP_NOTICE || '').replace(/\s+/g, ' ').trim();
+const SIGNUP_NOTICE_HTML = SIGNUP_NOTICE ? `<p>${escapeHtml(SIGNUP_NOTICE)}</p>` : '';
 const SCHEDULE_PATH = resolve(process.env.SCHEDULE_FILE || join(STATE_ROOT, 'logs', 'schedule.json'));
 // A schedule that came due while the server was off is sent if it is at most
 // this late; later than that it is parked as "missed" for a human to decide.
@@ -408,20 +415,41 @@ const SIGNUP_FORM = (/** @type {string} */ action) => `<form method="POST" actio
   <p><label>Email address<input type="email" name="email" required maxlength="254" autocomplete="email"></label></p>
   <p><label>Name (optional)<input type="text" name="name" maxlength="100" autocomplete="name"></label></p>
   <p style="position:absolute;left:-9999px" aria-hidden="true"><label>Leave this empty<input type="text" name="website" tabindex="-1" autocomplete="off"></label></p>
+  ${SIGNUP_NOTICE_HTML}
   <button type="submit">Subscribe</button>
 </form>`;
+
+/** The digest of what a visitor agrees to now. */
+const currentTerms = () => consentTerms(SIGNUP_LIST, SIGNUP_NOTICE, loadOrCreateUnsubscribeSecret());
+
+/**
+ * The site a signup form was on, as the request reported it. Only the origin
+ * is known: browsers do not name the page to another site. It is not proof,
+ * since anything other than a browser can send any origin, ours included.
+ * @param {IncomingMessage} req
+ */
+function formSite(req) {
+  try {
+    const { protocol, origin } = new URL(String(req.headers.origin || ''));
+    if (/^https?:$/.test(protocol) && origin.length <= 255) return `${origin} (unverified)`;
+  } catch { /* missing or "null" */ }
+  return 'unknown';
+}
 
 /**
  * Mails the confirmation link. Nothing is added to the list until it is used.
  * @param {string} email
  * @param {string} name
+ * @param {string} source
  */
-async function sendConfirmation(email, name) {
+async function sendConfirmation(email, name, source) {
   const cfg = resolveSmtpConfig();
-  const token = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name });
+  const token = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name, source, terms: currentTerms() });
   const link = `${cfg.publicUrl}/subscribe/confirm?token=${encodeURIComponent(token)}`;
   const mailer = createMailer(cfg);
   try {
+    // Checked before the reply too, but an opt-out may have come in since.
+    if (isSuppressed(SUPPRESSION_PATH, email)) return;
     const result = await mailer.send({
       to: email,
       subject: 'Confirm your subscription',
@@ -484,7 +512,8 @@ async function handleSignup(req, res, url, kind) {
     // After the reply, so the time it took does not depend on the address.
     if (!known) {
       const name = form.get('name') || '';
-      setImmediate(() => sendConfirmation(email, name).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
+      const source = formSite(req);
+      setImmediate(() => sendConfirmation(email, name, source).catch((err) => console.error('[signup] confirmation failed:', errMsg(err))));
     }
     return;
   }
@@ -506,20 +535,31 @@ async function handleSignup(req, res, url, kind) {
     const formPath = pathname.replace(/\/confirm$/, '');
     return renderPage(res, 410, { title: 'Link expired', heading: 'Link expired', message: `This confirmation link has expired. <a href="${escapeHtml(formPath)}">Sign up again</a> to get a new one.` });
   }
-  if (req.method === 'GET') {
-    // A mail scanner may open the link; only the button subscribes.
+  const terms = currentTerms();
+  const { email, name, expires, source } = verified;
+  // A mail scanner may open the link; only the button subscribes. And only the
+  // button of a page that showed the current notice for the current list: the
+  // form may have been on another site, and a restart can change either.
+  if (req.method === 'GET' || !verified.shown || verified.terms !== terms) {
+    const changed = verified.terms && verified.terms !== terms
+      ? ' The signup details have changed since you last saw them, so please check them before you confirm.' : '';
+    const shownToken = signConfirmToken(email, loadOrCreateUnsubscribeSecret(), { name, expires, source, terms, shown: true });
     return renderPage(res, 200, {
       title: 'Confirm your subscription',
       heading: 'Confirm your subscription?',
-      message: `Subscribe <code>${escapeHtml(verified.email)}</code>.`,
-      form: tokenForm(pathname, token, 'Confirm subscription'),
+      message: `Subscribe <code>${escapeHtml(email)}</code>.${changed}`,
+      form: SIGNUP_NOTICE_HTML + tokenForm(pathname, shownToken, 'Confirm subscription'),
     });
   }
   // Suppression is checked again: the address may have opted out since it signed up.
   if (isSuppressed(SUPPRESSION_PATH, verified.email)) {
     return renderPage(res, 200, { title: 'Not added', heading: 'Not added', message: `<code>${escapeHtml(verified.email)}</code> is on the unsubscribe list, so it was not added.` });
   }
-  addSubscriber(SIGNUP_PATH, verified.email, verified.name);
+  addSubscriber(SIGNUP_PATH, email, name, new Date(), {
+    source: source || 'unknown',
+    notice: SIGNUP_NOTICE,
+    suppressionPath: SUPPRESSION_PATH,
+  });
   return renderPage(res, 200, {
     title: 'Subscribed',
     heading: 'You are subscribed',
@@ -550,6 +590,7 @@ const serverState = {
   endSessions: (username) => sessions.deleteOwnedBy(username),
   configFilePath: configFile.path,
   isShuttingDown: () => shuttingDown,
+  queuedLists: () => queuedLists(serverState),
 };
 
 // ── Static page ──────────────────────────────────────────────────────
@@ -674,7 +715,20 @@ async function route(req, res) {
         actionPath: pathname,
       });
     }
-    addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false });
+    try {
+      const { invalid } = addSuppressed(SUPPRESSION_PATH, [verified.email], 'unsubscribe', { createParent: false, recipientLists: serverState.queuedLists() });
+      if (invalid.length) throw new Error('the address in the link is damaged');
+    } catch (err) {
+      // Never say it worked: mail programs try again after an error, and people need to know.
+      console.error('[unsubscribe] request not recorded:', errMsg(err));
+      return renderUnsubscribePage(res, 500, {
+        title: 'Not unsubscribed — Mailroom',
+        heading: 'You have not been unsubscribed',
+        message: 'Your request could not be saved because of a problem on our side. Please try again later, or reply to the email and ask to be removed.',
+        token,
+        actionPath: pathname,
+      });
+    }
     return renderUnsubscribePage(res, 200, {
       title: 'Unsubscribed — Mailroom',
       heading: 'You have been unsubscribed',
@@ -746,7 +800,13 @@ async function route(req, res) {
 
   if (req.method === 'GET' && serveStatic(res, pathname)) return;
 
-  if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
+  try {
+    if (await dispatchApi(req, res, url, serverState, authenticated, user)) return;
+  } catch (err) {
+    // The dashboard needs the reason; a webhook sender must not see server paths.
+    if (err instanceof SuppressionReadError && !webhookCredentials) throw httpError(500, err.message);
+    throw err;
+  }
 
   if (pathname.startsWith('/api/')) return fail(res, 404, 'Unknown endpoint');
   fail(res, 404, 'Not found');
@@ -803,6 +863,8 @@ const configPaths = {
     { label: 'recipients folder', path: DATA_DIR },
     { label: 'suppression folder', path: dirname(SUPPRESSION_PATH) },
   ],
+  signupPath: SIGNUP_PATH,
+  suppressionPath: SUPPRESSION_PATH,
 };
 
 /** @param {string} host */
@@ -810,7 +872,17 @@ function prepareServer(host) {
   assertBindingIsSafe(host);
   if (STATE_ROOT !== ROOT) {
     mkdirSync(STATE_ROOT, { recursive: true, mode: 0o700 });
-    cpSync(join(ROOT, 'templates'), TEMPLATE_DIR, { recursive: true, force: false });
+    const firstStart = !existsSync(TEMPLATE_DIR);
+    mkdirSync(TEMPLATE_DIR, { recursive: true });
+    // Only the bundled files: any others belong to a Mailroom running in the
+    // install folder, which may save or delete them during the copy.
+    const installed = readdirSync(join(ROOT, 'templates'));
+    for (const name of installed.filter((file) => BUNDLED_TEMPLATES.has(file))) {
+      cpSync(join(ROOT, 'templates', name), join(TEMPLATE_DIR, name), { force: false });
+    }
+    if (firstStart && installed.some((file) => /\.html?$/i.test(file) && !BUNDLED_TEMPLATES.has(file))) {
+      console.log('\n  The install folder has templates besides the bundled examples. They were not copied; if they are yours, copy them into the templates folder of the state directory.');
+    }
   }
   assertConfig(process.env, configPaths);
 }
@@ -818,7 +890,7 @@ function prepareServer(host) {
 /** Check startup without listening, contacting SMTP, or generating signing keys. */
 export function checkServerSetup() {
   prepareServer(HOST);
-  if (!isSuppressionStorageHealthy(SUPPRESSION_PATH)) throw new Error(`Cannot read the suppression list ${SUPPRESSION_PATH}`);
+  loadSuppressed(SUPPRESSION_PATH);
   if (!isScheduleStorageHealthy(serverState)) throw new Error(`Cannot read the schedule ${SCHEDULE_PATH}`);
   createServer();
   return { stateRoot: STATE_ROOT, smtpConfigured: resolveSmtpConfig().configured };

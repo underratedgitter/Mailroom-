@@ -51,11 +51,14 @@ export const routes = [
       const csvParam = url.searchParams.get('csv') || '';
       /** @type {Recipient[]} */
       let csvRecipients = [];
+      /** @type {string[]} */
+      const csvPaths = [];
       if (csvParam) {
         const csvPath = safePath(csvParam, state, { roots: [state.dataDir], ext: ['.csv'] });
         if (csvPath === realRoot(state.suppressionPath)) {
           throw badRequest(`Not allowed: ${csvParam}`);
         }
+        csvPaths.push(csvPath);
         csvRecipients = recipientsFromFile(csvPath).recipients;
       }
       if (kind === 'unsent' && !csvParam) {
@@ -63,7 +66,7 @@ export const routes = [
       }
 
       const entries = readLog(state.logPath);
-      const suppressed = loadSuppressed(state.suppressionPath);
+      const suppressed = loadSuppressed(state.suppressionPath, csvPaths);
       const lists = campaignDeliveryLists(entries, csvRecipients, url.searchParams.get('untagged') === '1' ? null : campaignId, suppressed);
 
       let csvText;

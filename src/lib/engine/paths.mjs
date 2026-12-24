@@ -10,6 +10,12 @@ export const defaultLogPath = (env = process.env) => resolve(env.SEND_LOG || joi
 /** @param {Record<string, string | undefined>} [env] */
 export const defaultSuppressionPath = (env = process.env) => resolve(env.SUPPRESSION_FILE || join(workspaceRoot(env), 'data', 'suppressed.csv'));
 
+/** The list public signups are added to, or '' when signup is off. @param {Record<string, string | undefined>} [env] */
+export const signupListPath = (env = process.env) => {
+  const name = String(env.MAILROOM_SIGNUP_LIST || '').trim();
+  return name && join(workspaceRoot(env), 'data', name);
+};
+
 /** @param {Record<string, string | undefined>} [env] */
 export const defaultUnsubscribeSecretPath = (env = process.env) =>
   resolve(env.UNSUBSCRIBE_SECRET_FILE || join(dirname(defaultLogPath(env)), '.unsubscribe-secret'));

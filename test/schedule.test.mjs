@@ -120,6 +120,7 @@ test('a restored due campaign stays paused until the service restarts with sched
     template: TEMPLATE,
     delay: 0,
     recipients: [{ email: 'restored@example.test', name: 'Restored', company: '' }],
+    lists: [],
     status: 'pending',
   };
   const interrupted = {
@@ -247,6 +248,7 @@ test('an entry left mid-flight by a crash is put back in line after a restart', 
     template: TEMPLATE,
     delay: 0,
     recipients: [{ email: 'a@example.com', name: 'A', company: '' }],
+    lists: [],
     status: 'sending',
     error: null,
     result: null,
@@ -462,6 +464,7 @@ test('a campaign cut short by a crash or a shutdown resumes however late it is, 
     template: TEMPLATE,
     delay: 0,
     recipients: ['a', 'b', 'c'].map((who) => ({ email: `${who}-${campaign}@example.test`, name: who, company: '' })),
+    lists: [],
     status: 'pending',
     error: null,
     result: null,
@@ -487,6 +490,39 @@ test('a campaign cut short by a crash or a shutdown resumes however late it is, 
     assert.deepEqual(done.result, { sent: 2, failed: 0, skipped: 1 });
   }
   assert.equal(sink.messages.length, 4, 'nobody is mailed twice');
+});
+
+test('a campaign queued by a version that did not record its lists waits for a new review', async (t) => {
+  const sink = await startSmtpSink();
+  t.after(() => sink.close());
+  const dir = mkdtempSync(join(tmpdir(), 'mailroom-older-'));
+  const team = join(dir, 'team.csv');
+  const longAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  const entry = (campaign, overrides) => ({
+    id: randomUUID(), at: longAgo, createdAt: longAgo, campaign, subject: 'Older', template: TEMPLATE, delay: 0,
+    recipients: ['done', 'blocked'].map((who) => ({ email: `${who}@example.test`, name: who, company: '' })),
+    status: 'pending', error: null, result: null, ...overrides,
+  });
+  const entries = [
+    entry('crashed', { status: 'sending' }),
+    entry('shut-down', { interrupted: true }),
+    entry('due', { at: new Date(Date.now() - 1000).toISOString() }),
+    entry('missed', { status: 'missed' }),
+  ];
+  writeFileSync(join(dir, 'schedule.json'), JSON.stringify(entries));
+  // Its team list was changed since, and the do-not-email list leads to it now.
+  writeFileSync(team, 'email\nsomeone@example.test\n');
+  symlinkSync(team, join(dir, 'suppressed.csv'));
+
+  const server = await startServer({ dir, env: { ...FAST, SMTP_HOST: '127.0.0.1', SMTP_PORT: String(sink.port), EMAIL_FROM: 'desk@local.test' } });
+  t.after(() => server.stop());
+  await post(server.base, `/api/schedule/${entries[3].id}/run`, {});
+  for (const { id, campaign } of entries) {
+    const done = await waitForStatus(server.base, id, ['sent', 'failed']);
+    assert.equal(done.status, 'failed', campaign);
+    assert.match(done.error, /review it .*again/i, campaign);
+  }
+  assert.equal(sink.messages.length, 0);
 });
 
 test('a scheduled campaign stopped by a shutdown is flagged as interrupted in the queue file', async (t) => {
@@ -555,6 +591,7 @@ test('pending and missed schedules can be rescheduled and reject past times or f
     template: TEMPLATE,
     delay: 0,
     recipients: [{ email: 'one@example.com', name: 'One', company: 'Co' }],
+    lists: [],
     status: 'missed',
     error: 'The server was not running at the scheduled time',
     result: null,
@@ -671,7 +708,7 @@ test('missed campaigns stay in the queue until someone decides, while finished o
   const longAgo = new Date(Date.now() - 70 * 24 * 60 * 60 * 1000).toISOString();
   const entry = (status) => ({
     id: randomUUID(), at: longAgo, createdAt: longAgo, campaign: status, subject: 'Old', template: TEMPLATE, delay: 0,
-    recipients: [{ email: 'old@example.test', name: '', company: '' }], status, error: null, result: null,
+    recipients: [{ email: 'old@example.test', name: '', company: '' }], lists: [], status, error: null, result: null,
   });
   const [missed, pending, sent] = ['missed', 'pending', 'sent'].map(entry);
   missed.error = 'The server was not running at the scheduled time';

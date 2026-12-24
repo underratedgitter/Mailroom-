@@ -1,0 +1,92 @@
+name: Desktop release
+
+# Builds the installers to give to users. Signed when the "desktop-signing"
+# environment holds the secrets, clearly named unsigned when it holds none.
+# It publishes nothing. docs/desktop-signing.md is the owner's guide.
+#
+# Started by hand, from main only: a pull request, a fork, a tag or another
+# branch never reaches the environment.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    if: github.ref == 'refs/heads/main'
+    environment: desktop-signing
+    runs-on: ${{ matrix.os }}
+    # Apple usually answers within an hour.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: mac, artifacts: 'desktop/dist/*.dmg', packaged: dist/mac/Mailroom.app/Contents/Resources/mailroom }
+          - { name: Windows, os: windows-latest, platform: win, artifacts: 'desktop/dist/*.exe', packaged: dist/win-unpacked/resources/mailroom }
+
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # No npm cache here: nothing from another run goes into a signed app.
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install
+        run: npm ci
+
+      - name: Stage the app
+        run: npm run stage
+
+      - name: Start the staged server
+        run: npm run verify:stage
+
+      - name: Build and sign for macOS
+        id: mac
+        if: matrix.platform == 'mac'
+        run: node scripts/release.mjs mac
+        env:
+          MAC_CERTIFICATE_P12_BASE64: ${{ secrets.MAC_CERTIFICATE_P12_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+
+      - name: Build and sign for Windows
+        id: win
+        if: matrix.platform == 'win'
+        run: node scripts/release.mjs win
+        env:
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+
+      - name: Start the packaged server
+        run: npm run verify:stage -- ${{ matrix.packaged }}
+
+      - name: Check the signatures
+        if: steps.mac.outputs.mode == 'signed' || steps.win.outputs.mode == 'signed'
+        run: node scripts/verify-release.mjs ${{ matrix.platform }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mailroom-${{ matrix.name }}-${{ steps.mac.outputs.mode || steps.win.outputs.mode }}
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: error
+          retention-days: 14

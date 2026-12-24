@@ -24,6 +24,7 @@
 - The Unsubscribe and Confirm buttons on the public pages work in browsers that send `Origin: null` under a no-referrer policy, such as Chrome. They were refused with an error.
 - The desktop installers now contain the mail library. They were built without it, so the installed app could not start.
 - The desktop build is ready for code signing: see `docs/desktop-signing.md`.
+- The bounce webhook checks Amazon's signature on every SNS message before acting on it, and `MAILROOM_SNS_TOPIC_ARNS` can limit which topics are accepted. The server needs outbound HTTPS to `sns.<region>.amazonaws.com`. Existing SNS set-ups keep working without new settings.
 
 ## 2.2.0 (2026-12-18)
 

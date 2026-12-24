@@ -1,5 +1,6 @@
 // Amazon SES sending and its bounce feed. Nothing here reaches AWS: the API
-// is a local fake, and SNS confirmation uses an injected fetch.
+// is a local fake, SNS messages are signed with a test key, and SNS
+// confirmation uses an injected fetch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -12,7 +13,8 @@ import { configProblems } from '../src/lib/config.mjs';
 import { createMailer, isFatal, isHardBounce, isTransient, runCampaign } from '../src/lib/core.mjs';
 import { missingSmtpFields, resolveSmtpConfig } from '../src/lib/mailer.mjs';
 import { signRequest } from '../src/lib/ses.mjs';
-import { confirmSnsSubscription, snsConfirmationUrl } from '../src/routes/bounces.mjs';
+import { confirmSnsSubscription, snsUrl as snsConfirmationUrl } from '../src/lib/sns.mjs';
+import { snsMessage, startFakeSns } from './helpers/sns.mjs';
 
 const KEYS = { AWS_ACCESS_KEY_ID: 'AKIDEXAMPLE', AWS_SECRET_ACCESS_KEY: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' };
 const sesEnv = (endpoint, extra = {}) => ({
@@ -285,7 +287,7 @@ test('the server sends through SES when chosen, and through SMTP when it is not'
 // ── bounces and complaints through SNS ───────────────────────────────
 const secret = 'sns-webhook-secret-123456';
 const basic = (password) => 'Basic ' + Buffer.from('mailroom:' + password).toString('base64');
-const sns = (event) => JSON.stringify({ Type: 'Notification', MessageId: 'x', TopicArn: 'arn:aws:sns:eu-west-1:1:t', Message: JSON.stringify(event) });
+const sns = (event) => JSON.stringify(snsMessage({ Message: JSON.stringify(event) }));
 const sendToHook = (server, body, authorization) => fetch(server.base + '/api/webhooks/bounces', {
   method: 'POST',
   headers: { 'content-type': 'text/plain; charset=UTF-8', ...(authorization ? { authorization } : {}) },
@@ -293,7 +295,9 @@ const sendToHook = (server, body, authorization) => fetch(server.base + '/api/we
 });
 
 test('SES bounces and complaints arrive through SNS with the endpoint password as Basic auth', async (t) => {
-  const server = await startServer({ env: { MAILROOM_WEBHOOK_SECRET: secret } });
+  const fake = await startFakeSns();
+  t.after(fake.close);
+  const server = await startServer({ env: { MAILROOM_WEBHOOK_SECRET: secret, ...fake.env } });
   t.after(server.stop);
   const bounce = (kind, address) => ({ notificationType: 'Bounce', bounce: { bounceType: kind, bouncedRecipients: [{ emailAddress: address }] } });
 
@@ -310,7 +314,7 @@ test('SES bounces and complaints arrive through SNS with the endpoint password a
   }), basic(secret))).status, 200);
   assert.equal((await sendToHook(server, sns({ eventType: 'Delivery', delivery: { recipients: ['fine@example.com'] } }), basic(secret))).status, 200);
   // Not valid JSON inside the envelope: ignored, nothing suppressed.
-  assert.equal((await sendToHook(server, JSON.stringify({ Type: 'Notification', Message: 'not json' }), basic(secret))).status, 200);
+  assert.equal((await sendToHook(server, JSON.stringify(snsMessage({ Message: 'not json' })), basic(secret))).status, 200);
 
   const list = await get(server.base, '/api/suppression');
   assert.deepEqual(list.data.entries.map((e) => [e.email, e.reason]).sort(), [['gone@example.com', 'hard-bounce'], ['upset@example.com', 'complaint']]);

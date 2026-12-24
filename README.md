@@ -486,11 +486,42 @@ What you need on the AWS side (Mailroom cannot do these for you):
    configuration set with an event destination, named in `SES_CONFIGURATION_SET`,
    or notifications on the verified identity). Subscribe an HTTPS endpoint
    `https://mailroom:<MAILROOM_WEBHOOK_SECRET>@your-host/api/webhooks/bounces`;
-   Mailroom confirms the subscription itself, only for an `https`
-   `sns.<region>.amazonaws.com` address. Permanent bounces and complaints then
-   land in the suppression list; transient bounces are only counted. Mailroom
-   authenticates SNS by that shared secret and does not verify SNS's own
-   message signature, so serve the endpoint over HTTPS and keep the secret long.
+   Mailroom confirms the subscription itself. Permanent bounces and complaints
+   then land in the suppression list; transient bounces are only counted.
+4. Set `MAILROOM_SNS_TOPIC_ARNS` to the exact ARN of that topic, and switch the
+   topic to signature version 2 (below). Until you list your topics, a
+   message from any Amazon SNS topic, in any AWS account, is accepted if it
+   carries the shared secret. Existing set-ups keep working, and the startup
+   output and the log say that the list is open.
+
+Mailroom checks Amazon's signature on every SNS message before acting on it.
+
+- The signing certificate and the confirmation link must be at the topic's own
+  `https://sns.<region>.amazonaws.com` address (`.amazonaws.com.cn` in China), so
+  the server needs outbound HTTPS to it. Mailroom checks the certificate's name,
+  key size and dates, but not its chain of issuers, because Amazon serves it
+  without them. That it is Amazon's rests on the HTTPS connection to that address.
+- If the certificate cannot be fetched or is not valid at this moment, or the
+  message is dated more than 15 minutes in the future, Mailroom answers 503 so that
+  Amazon tries again. The log says when to check this computer's clock. Amazon's
+  tries are finite, and a topic's delivery policy can set them to zero, so a
+  bounce can still be lost if the problem lasts.
+- Signature versions 1 (SHA-1) and 2 (SHA-256) are both accepted, because SNS
+  topics use version 1 unless you change them. Version 2 is stronger
+  and recommended:
+  `aws sns set-topic-attributes --topic-arn <arn> --attribute-name SignatureVersion --attribute-value 2`.
+- Messages more than 24 hours old are refused for good, so a clock running far
+  ahead loses bounces.
+- A repeated message is answered but not applied twice. Mailroom remembers the
+  last 10,000 SNS messages, in memory only. After a restart, or that many newer
+  messages, a repeat less than 24 hours old is applied again, which can put back
+  an address you removed from the suppression list.
+- Leave raw message delivery off. Raw messages have no signature or topic; they
+  are refused once `MAILROOM_SNS_TOPIC_ARNS` is set.
+
+The signature does not replace the shared secret: anyone who has the secret can
+still post events in the other formats the webhook accepts. Serve the endpoint
+over HTTPS and keep the secret long.
 
 Addresses SES refuses because they are on its own suppression list are added to
 yours. `SES_ENDPOINT` overrides the API address (a VPC endpoint, or a local
@@ -560,7 +591,7 @@ sends alike:
   send `Authorization: Bearer <secret>`, HTTP Basic with the secret as the
   password (what Amazon SNS sends for a `https://user:secret@host/...` URL), or
   `X-Mailroom-Signature: sha256=<hmac-hex>`. Amazon SNS envelopes around SES
-  events are unwrapped; for other providers a forwarding service can unwrap the
+  events are [verified](#sending-through-amazon-ses) and unwrapped; for other providers a forwarding service can unwrap the
   outer envelope and add Mailroom's credentials. Confirmed permanent bounces and complaints are added to
   suppression. The response counts transient bounces in `ignoredSoft` and
   events that cannot be classified or applied in `ignoredUnknown`.
@@ -597,6 +628,7 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |
 | `MAILROOM_WEBHOOK_SECRET` | unset | Shared Bearer / Basic-password / HMAC-SHA256 secret authorising `POST /api/webhooks/bounces` without a session cookie |
+| `MAILROOM_SNS_TOPIC_ARNS` | unset (any topic) | Comma-separated Amazon SNS topic ARNs whose messages the bounce webhook accepts |
 | `MAILROOM_SEND_PROVIDER` | `smtp` | `ses` sends through the Amazon SES API instead of SMTP (see [Sending through Amazon SES](#sending-through-amazon-ses)) |
 | `SES_REGION` (or `AWS_REGION`) | unset | SES region, such as `eu-west-1`; required with `ses` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | unset | IAM credentials for SES; the first two are required with `ses` |

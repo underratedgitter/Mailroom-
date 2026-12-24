@@ -31,6 +31,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
+import { snsTopicsProblem } from './sns.mjs';
 
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
@@ -405,6 +406,7 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
     wholeProblem(env, 'SEND_LOG_MAX_BYTES', 0),
     wholeProblem(env, 'SEND_LOG_KEEP', 1),
     signupProblem(env),
+    snsTopicsProblem(env),
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
   for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));

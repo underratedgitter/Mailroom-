@@ -347,9 +347,14 @@ form cannot be used to find out who is on the list. Submissions are limited
 to any one inbox, counting `+tag` and Gmail dot variants as one). These
 confirmation mails go through your SMTP account but are not counted by
 `MAX_PER_HOUR` and the other sending limits. Behind a reverse proxy set `MAILROOM_TRUST_PROXY=1` so the limit sees
-the real client. New lists get `email,name,subscribed` columns, the last one
-recording when consent was confirmed; an existing comma separated list keeps
-its own columns. Nothing in these pages tracks visitors.
+the real client. New lists get `email,name,subscribed,consent_source,consent_notice`
+columns: when consent was confirmed, the site the form was on, and the
+`MAILROOM_SIGNUP_NOTICE` text on the confirmation page they agreed to; if the notice or
+list changes first, the page asks again. The site is marked `(unverified)`, or is
+`unknown`: it is what the request claimed, and anything other than a browser can claim
+any site, so do not use it as proof of where someone signed up. An existing list keeps
+its own columns and separator. Run one server per data folder: two sharing one can lose
+a confirmation. Nothing in these pages tracks visitors.
 
 **Preview** — the actual rendered HTML for the selected recipient, images
 included, with arrows to page through the list, **Mobile**, **Dark** and
@@ -527,7 +532,17 @@ sends alike:
   campaigns, scheduled sends (at fire time) and `--test` / test sends; it is not
   a per-campaign setting. Skipped addresses are logged as `skipped` with
   `reason: "suppressed"` and counted in the preview, the confirmation dialog
-  and the run summary.
+  and the run summary. No file yet means nobody is on it. A link to a separate
+  file works, but nothing is sent, and a running campaign stops before its next
+  message, if the file is not readable UTF-8 text, is also the signup list or a
+  list being mailed, or leads to another file than at the start of the run.
+  Every CSV row must be a `#` comment, the header, or start with one address;
+  any other row stops sending too, because it may be somebody who opted out.
+  Extra columns and quoted notes that span lines are fine, unless a line inside
+  the quotes starts with an address. A list with nobody on it needs a header
+  such as `email`. The error names the line: fix the file, then run the campaign
+  again under the same name to resume it. A list the server has mailed cannot
+  become the suppression list until Mailroom restarts.
 - **Hard bounces at send time.** When the recipient's server refuses the
   address while Mailroom is still connected (a permanent `5.1.x` reply such as
   `550 5.1.1 user unknown`, or `5.2.1` mailbox disabled), the address is added
@@ -579,7 +594,8 @@ call.) You can also remove suppressed addresses in the **Suppression list** view
 | `UNSUBSCRIBE_MAILTO` | Reply-To, else From | Mailbox that receives "unsubscribe" mail |
 | `UNSUBSCRIBE_URL` | unset | External `https://` one-click endpoint you host; `{email}` is replaced (overrides `MAILROOM_PUBLIC_URL`) |
 | `MAILROOM_PUBLIC_URL` | unset | Public `https://` origin of this Mailroom server for signed one-click `/unsubscribe` links (works without logging in) |
-| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` |
+| `MAILROOM_SIGNUP_LIST` | unset (signup off) | List file in `data/` that confirmed signups from `/subscribe` are added to; needs `MAILROOM_PUBLIC_URL` and must not be the suppression list |
+| `MAILROOM_SIGNUP_NOTICE` | unset | Plain consent text shown above the Subscribe and Confirm buttons and saved with each subscriber on new signup lists |
 | `MAILROOM_UNSUBSCRIBE_SECRET` | generated in `logs/.unsubscribe-secret` | Explicit HMAC secret for signing `/unsubscribe` tokens across CLI and server restarts |
 | `MAILROOM_UNSUBSCRIBE_PREVIOUS_SECRET` | unset | Comma-separated previous HMAC secret(s) accepted during `/unsubscribe` secret rotation |
 | `UNSUBSCRIBE_SECRET_FILE` | `<log dir>/.unsubscribe-secret` | Override path where the generated HMAC signing secret is stored (`0600`) |
@@ -682,7 +698,10 @@ What stays with you, because it cannot be done from inside the app:
   stores a SHA-256 of the template and of the images it uses too. If either has
   changed by the time it fires, the entry fails with *Template changed since
   scheduling* or *Images changed since scheduling* (shown on the Schedule page)
-  and nothing is sent; schedule it again after checking them. Entries scheduled by older versions are not checked.
+  and nothing is sent; schedule it again after checking them. An entry from an
+  older version that did not record its recipient lists fails as well, even if it
+  was interrupted halfway: review it on the Send page and send or schedule it
+  again under the same campaign name to skip people already mailed.
 - A CSV with an unclosed quote is rejected (`Unclosed quote starting on line
   N`) instead of silently dropping every row after it. Lists Mailroom saves
   from the paste box prefix any name, company or address that starts with `=`,
@@ -718,7 +737,9 @@ config volume and the `data/`, `templates/` and `logs/` mounts.
   removing the setting and restarting. Due campaigns within the grace window
   and interrupted campaigns can resume automatically after that restart.
 - To move from a checkout to an external state directory, stop Mailroom and
-  copy the existing `data/`, `templates/` and `logs/` folders into it. Point
+  copy the existing `data/`, `templates/` and `logs/` folders into it. A new
+  state directory gets only the bundled example templates, and the first start
+  prints a reminder if the install folder has others. Point
   `MAILROOM_CONFIG` at the existing settings file, or copy it securely to
   `config.env` in the new directory. Keep the old state until the new instance
   has passed verification.

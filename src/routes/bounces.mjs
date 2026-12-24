@@ -263,19 +263,20 @@ export const routes = [
         else complaints.push(...signal.addresses);
       }
 
+      const writing = { createParent: false, recipientLists: state.queuedLists() };
       const bounceRes = hardBounces.length
-        ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce', { createParent: false })
-        : { added: [], already: [] };
+        ? addSuppressed(state.suppressionPath, hardBounces, 'hard-bounce', writing)
+        : { added: [], already: [], invalid: [] };
       const complaintRes = complaints.length
-        ? addSuppressed(state.suppressionPath, complaints, 'complaint', { createParent: false })
-        : { added: [], already: [] };
+        ? addSuppressed(state.suppressionPath, complaints, 'complaint', writing)
+        : { added: [], already: [], invalid: [] };
 
       return json(200, {
         ok: true,
         added: [...new Set([...bounceRes.added, ...complaintRes.added])],
         already: [...new Set([...bounceRes.already, ...complaintRes.already])],
         ignoredSoft,
-        ignoredUnknown,
+        ignoredUnknown: ignoredUnknown + bounceRes.invalid.length + complaintRes.invalid.length,
         count: loadSuppressed(state.suppressionPath).size,
       });
     },

@@ -47,6 +47,7 @@ import { rel } from './templates.mjs';
 /**
  * @typedef {{
  *   parsed: { recipients: Recipient[] },
+ *   csvPaths: string[],
  *   templateHtml: string,
  *   templatePath?: string,
  *   subject: string,
@@ -180,6 +181,8 @@ export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig
 
   (async () => {
     const mailer = createMailer(cfg, { inlineAssets });
+    // What a run that throws part-way had done by then.
+    const progress = { sent: 0, failed: 0, skipped: 0, failures: /** @type {unknown[]} */ ([]), uncertain: /** @type {unknown[]} */ ([]) };
     try {
       const issue = complianceIssue(cfg);
       if (issue) throw new Error(issue);
@@ -205,16 +208,26 @@ export function startCampaign(input, state, { delay = 0, cfg = resolveSmtpConfig
         alreadySent: input.alreadySent,
         reviewHolds,
         suppressionPath: state.suppressionPath,
+        recipientLists: input.csvPaths,
         delayMs: delay,
         mailer,
         logPath: state.logPath,
         shouldStop: () => job.cancelled,
-        onEvent: (event) => emit(job, event),
+        onEvent: (event) => {
+          if (event.type === 'progress') {
+            const { status, email, error } = event;
+            if (status === 'sent') progress.sent++;
+            else if (status === 'skip') progress.skipped++;
+            else if (status === 'uncertain') progress.uncertain.push({ email, error });
+            else { progress.failed++; progress.failures.push({ email, error }); }
+          }
+          emit(job, event);
+        },
       });
     } catch (err) {
       const message = errMsg(err);
       emit(job, { type: 'error', error: message });
-      emit(job, { type: 'done', summary: { sent: 0, failed: 0, skipped: 0, failures: [], stopped: true, error: message } });
+      emit(job, { type: 'done', summary: { ...progress, stopped: true, error: message } });
     } finally {
       mailer.close();
     }
@@ -248,7 +261,7 @@ export const routes = [
       const input = resolveInput(body, state);
       const to = String(body.to || '').trim();
       if (!emailRe.test(to)) return fail(400, 'Enter a valid test address');
-      if (isSuppressed(state.suppressionPath, to)) return fail(400, `${to} is on the suppression list`);
+      if (isSuppressed(state.suppressionPath, to, input.csvPaths)) return fail(400, `${to} is on the suppression list`);
       const cfg = resolveSmtpConfig();
       if (!cfg.configured) return fail(400, 'SMTP credentials are not set');
       const issue = complianceIssue(cfg);
@@ -264,7 +277,7 @@ export const routes = [
       try {
         const verify = await mailer.verify();
         if (!verify.ok) return json(200, { ok: false, error: verify.error });
-        if (isSuppressed(state.suppressionPath, to)) return fail(400, `${to} is on the suppression list`);
+        if (isSuppressed(state.suppressionPath, to, input.csvPaths)) return fail(400, `${to} is on the suppression list`);
         const result = await mailer.send({
           to,
           subject: renderSubject(input.subject, rec),

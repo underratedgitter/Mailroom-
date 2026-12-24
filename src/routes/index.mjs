@@ -29,6 +29,7 @@ import { routes as userRoutes } from './users.mjs';
  *   endSessions: (username: string) => void,
  *   configFilePath: string,
  *   isShuttingDown: () => boolean,
+ *   queuedLists: () => string[],
  * }} ServerState
  */
 /**

@@ -17,8 +17,10 @@ import {
   readFileSync,
   writeFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   chmodSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -26,13 +28,13 @@ import {
   constants,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, errCode } from './errors.mjs';
 
 /** @typedef {{ path: string, loaded: boolean, values: Record<string, string> }} ConfigLoadResult */
 /** @typedef {{ label: string, path: string }} WritableDir */
-/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean }} ConfigProblemsOptions */
+/** @typedef {{ templatesDir?: string, writableDirs?: WritableDir[], createDirectories?: boolean, signupPath?: string, suppressionPath?: string }} ConfigProblemsOptions */
 /** @typedef {Record<string, string | undefined>} ConfigValues */
 /** @typedef {{ host: string, port: number | string, secure?: boolean, user: string, pass: string, from: string, replyTo: string, unsubscribeUrl: string, publicUrl?: string, maxPerHour: string, maxPerDomainPerHour?: string, maxPerDay?: string }} SmtpFileInput */
 
@@ -245,6 +247,65 @@ function signupProblem(env) {
 }
 
 /**
+ * Where a path really leads, whether or not the file exists yet.
+ * @param {string} path
+ * @returns {string}
+ */
+export function realPath(path) {
+  const real = resolve(path);
+  try {
+    return realpathSync(real);
+  } catch {
+    try {
+      return join(realpathSync(dirname(real)), basename(real));
+    } catch {
+      return real; // no such folder: use the path as written
+    }
+  }
+}
+
+/**
+ * A name to compare files by. macOS and Windows file names ignore case by
+ * default, so case is folded there.
+ * @param {string} path
+ * @returns {string}
+ */
+export function realFile(path) {
+  const real = realPath(path);
+  return process.platform === 'darwin' || process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/**
+ * Whether two paths reach one file: by name, through links, or as hard links.
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+export function sameFile(a, b) {
+  if (realFile(a) === realFile(b)) return true;
+  const [one, two] = [a, b].map((path) => statSync(path, { bigint: true, throwIfNoEntry: false }));
+  return Boolean(one && two && one.ino && one.ino === two.ino && one.dev === two.dev);
+}
+
+/**
+ * Subscribers written to the do-not-email list would never be mailed again. A
+ * link to a missing file is refused too: where it leads can only be told, and
+ * the file safely replaced, once the target exists.
+ * @param {string} signupPath
+ * @param {string} suppressionPath
+ * @returns {string | null}
+ */
+export function signupPathProblem(signupPath, suppressionPath) {
+  for (const path of [signupPath, suppressionPath]) {
+    if (!existsSync(path) && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return `MAILROOM_SIGNUP_LIST cannot be used: ${path} is a link to a file that does not exist. Create that file or remove the link`;
+    }
+  }
+  if (!sameFile(signupPath, suppressionPath)) return null;
+  return `MAILROOM_SIGNUP_LIST points at the do-not-email list ${suppressionPath}: confirmed subscribers would be suppressed. Use a different file name`;
+}
+
+/**
  * Problems with the SMTP variables alone (what the CLI needs).
  * @param {ConfigValues} [env]
  * @returns {string[]}
@@ -334,7 +395,7 @@ function writableProblem({ label, path }, createDirectories) {
  * @param {ConfigProblemsOptions} [options]
  * @returns {string[]}
  */
-export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true } = {}) {
+export function configProblems(env = process.env, { templatesDir, writableDirs = [], createDirectories = true, signupPath, suppressionPath } = {}) {
   /** @type {(string | null)[]} */
   const problems = [
     portProblem(env, 'GUI_PORT', 0, ' (set it with --port or GUI_PORT)'),
@@ -347,6 +408,8 @@ export function configProblems(env = process.env, { templatesDir, writableDirs =
   ];
   if (templatesDir) problems.push(templatesProblem(templatesDir));
   for (const dir of writableDirs) problems.push(writableProblem(dir, createDirectories));
+  // Last, so folders created above can be followed to where they really are.
+  if (signupPath && suppressionPath) problems.push(signupPathProblem(signupPath, suppressionPath));
   return problems.filter(isProblem);
 }
 

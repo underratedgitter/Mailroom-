@@ -36,7 +36,15 @@ export async function loadSuppression() {
     state.suppressionPage.offset = data.offset ?? offset;
     renderSuppression();
   } catch (err) {
-    setText(ui.suppressNote, 'Could not load the list: ' + err.message);
+    // Never leave an empty or old list standing as if it were the current one.
+    state.suppressed = null;
+    setText(ui.suppressCount, '');
+    ui.suppressList.replaceChildren();
+    setHidden(ui.suppressPager, true);
+    setHidden(ui.suppressEmpty, false);
+    setText(ui.suppressEmptyTitle, 'The list could not be loaded');
+    setText(ui.suppressEmptyText, err.message);
+    setText(ui.suppressNote, '');
   }
 }
 

@@ -9,7 +9,8 @@ import { badRequest, conflict, errCode, forbidden, httpError } from '../lib/erro
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c|00)/i;
 const DOT_SEGMENT_RE = /(^|[\\/])\.\.([\\/]|$)/;
 
-const BUNDLED_TEMPLATES = new Set([
+/** Shipped with Mailroom, and never saved over or deleted by it. */
+export const BUNDLED_TEMPLATES = new Set([
   'example-newsletter.html',
   'example-announcement.html',
 ]);

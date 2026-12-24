@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { countAlreadySent, emailRe, readLog, resolveSmtpConfig, sentAddresses } from '../lib/core.mjs';
 import { appendAudit } from '../lib/audit.mjs';
 import { errCode, errMsg, httpError } from '../lib/errors.mjs';
@@ -26,6 +27,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
  *   assetsHash?: string,
  *   delay: number,
  *   recipients: ScheduledRecipient[],
+ *   lists?: string[],
  *   status: string,
  *   interrupted?: boolean,
  *   error: string | null,
@@ -40,7 +42,7 @@ import { assetsDirFor, rel, safePath } from './templates.mjs';
 // Set by the CSV reader from the email, name and company columns; every other column is a merge field.
 const RECIPIENT_ALIASES = new Set(['_email', '_name', '_company']);
 const scheduleStatuses = new Set(['pending', 'sending', 'sent', 'missed', 'cancelled', 'failed']);
-/** @type {{ path: string, stamp: string | null, healthy: boolean } | null} */
+/** @type {{ path: string, stamp: string | null, healthy: boolean, lists: string[] } | null} */
 let lastQueueCheck = null;
 
 /** @param {unknown} value */
@@ -51,6 +53,7 @@ function isScheduleEntry(value) {
     && typeof entry.at === 'string' && Number.isFinite(Date.parse(entry.at))
     && typeof entry.subject === 'string' && typeof entry.template === 'string'
     && typeof entry.status === 'string' && scheduleStatuses.has(entry.status)
+    && (entry.lists === undefined || (Array.isArray(entry.lists) && entry.lists.every((/** @type {unknown} */ list) => typeof list === 'string')))
     && Array.isArray(entry.recipients)
     && entry.recipients.every((/** @type {unknown} */ recipient) => recipient && typeof recipient === 'object'
       && 'email' in recipient && typeof recipient.email === 'string' && emailRe.test(recipient.email));
@@ -80,10 +83,10 @@ function readSchedule(state) {
     stamp = scheduleStamp(path);
     const parsed = stamp === null ? [] : JSON.parse(readFileSync(path, 'utf8'));
     if (!Array.isArray(parsed) || !parsed.every(isScheduleEntry)) throw new Error('Invalid schedule data');
-    lastQueueCheck = { path, stamp, healthy: true };
+    lastQueueCheck = { path, stamp, healthy: true, lists: [...new Set(parsed.flatMap((entry) => entry.lists ?? []))] };
     return parsed;
   } catch (cause) {
-    lastQueueCheck = stamp === undefined ? null : { path, stamp, healthy: false };
+    lastQueueCheck = stamp === undefined ? null : { path, stamp, healthy: false, lists: [] };
     const error = httpError(503, 'Cannot read the schedule. Check the schedule file before making changes.');
     throw Object.assign(error, { cause });
   }
@@ -101,6 +104,18 @@ export function isScheduleStorageHealthy(state) {
   } catch {
     return false;
   }
+}
+
+/**
+ * The recipient files of queued campaigns: nothing may be written to one of
+ * them as if it were the do-not-email list. A queue that cannot be read adds
+ * none, so people can still opt out.
+ * @param {ServerState} state
+ * @returns {string[]}
+ */
+export function queuedLists(state) {
+  const queued = isScheduleStorageHealthy(state) ? lastQueueCheck?.lists ?? [] : [];
+  return queued.map((list) => resolve(state.root, list));
 }
 
 /**
@@ -166,6 +181,10 @@ async function fireScheduled(entry, state) {
   // Set again below if this run is cut short too.
   entry.interrupted = false;
   try {
+    // Without them nothing can tell whether the do-not-email list is now one of the lists being mailed.
+    if (!entry.lists) {
+      throw new Error('An older version of Mailroom queued this campaign without recording which lists it mails. Review it on the Send page, then send or schedule it again under the same campaign name; people already mailed are skipped.');
+    }
     const template = templateFor(entry, state);
     const campaignId = String(entry.campaign || '');
     /** @type {Recipient[]} */
@@ -187,6 +206,7 @@ async function fireScheduled(entry, state) {
     const alreadySent = sentAddresses(readLog(state.logPath), campaignId);
     const job = startCampaign({
       parsed: { recipients },
+      csvPaths: entry.lists.map((list) => resolve(state.root, list)),
       templateHtml: template.html,
       templatePath: template.path,
       assetsDir: template.assetsDir,
@@ -409,6 +429,8 @@ export const routes = [
         templateHash: sha256(input.templateHtml),
         assetsHash: inlineAssetsHash(snapshotInlineAssets(input, smtp)),
         delay: delayFrom(body.delay),
+        // The files these people came from, which the suppression list must not be.
+        lists: input.csvPaths.map((path) => rel(path, state)),
         recipients: input.parsed.recipients.map((r) => ({
           email: r._email,
           name: r._name,

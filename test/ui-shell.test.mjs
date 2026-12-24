@@ -142,3 +142,9 @@ test('the suppression view displays reason and date and removes addresses via /a
   assert.match(app, /function renderSuppression[\s\S]*?\.added/);
   assert.match(app, /Remove/);
 });
+
+test('a suppression list that cannot be loaded is not shown as an empty one', () => {
+  const failed = read('public/js/suppression.mjs').match(/export async function loadSuppression[\s\S]*?catch \(err\) \{([\s\S]*?)\n {2}\}\n/)?.[1] || '';
+  assert.match(failed, /setText\(ui\.suppressEmptyTitle, 'The list could not be loaded'\)/);
+  assert.match(failed, /setText\(ui\.suppressEmptyText, err\.message\)/);
+});
